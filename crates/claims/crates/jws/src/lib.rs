@@ -653,6 +653,40 @@ pub fn sign_bytes(algorithm: Algorithm, data: &[u8], key: &JWK) -> Result<Vec<u8
                 return Err(Error::UnsupportedAlgorithm(algorithm.to_string()));
             }
         },
+        #[cfg(feature = "ml-dsa")]
+        JWKParams::AKP(akp) => {
+            // Pure ML-DSA with an empty context string, as required by
+            // RFC 9964. The deterministic variant is used.
+            use ml_dsa::{signature::Signer, MlDsa44, MlDsa65, MlDsa87};
+            // The `alg` parameter is required for AKP keys.
+            let key_algorithm = key.algorithm.ok_or(ssi_jwk::Error::MissingAlgorithm)?;
+            if key_algorithm != algorithm {
+                return Err(Error::AlgorithmMismatch);
+            }
+            match algorithm {
+                Algorithm::MlDsa44 => akp
+                    .to_ml_dsa_signing_key::<MlDsa44>()?
+                    .try_sign(data)
+                    .map_err(|_| Error::InvalidSignature)?
+                    .encode()
+                    .to_vec(),
+                Algorithm::MlDsa65 => akp
+                    .to_ml_dsa_signing_key::<MlDsa65>()?
+                    .try_sign(data)
+                    .map_err(|_| Error::InvalidSignature)?
+                    .encode()
+                    .to_vec(),
+                Algorithm::MlDsa87 => akp
+                    .to_ml_dsa_signing_key::<MlDsa87>()?
+                    .try_sign(data)
+                    .map_err(|_| Error::InvalidSignature)?
+                    .encode()
+                    .to_vec(),
+                _ => return Err(Error::UnsupportedAlgorithm(algorithm.to_string())),
+            }
+        }
+        #[cfg(not(feature = "ml-dsa"))]
+        JWKParams::AKP(_) => return Err(Error::MissingFeatures("ml-dsa")),
         _ => {
             return Err(Error::Jwk(ssi_jwk::Error::KeyTypeNotImplemented(Box::new(
                 key.to_public(),
@@ -914,6 +948,39 @@ pub fn verify_bytes_warnable(
                 return Err(Error::UnsupportedAlgorithm(algorithm.to_string()));
             }
         },
+        #[cfg(feature = "ml-dsa")]
+        JWKParams::AKP(akp) => {
+            // Pure ML-DSA with an empty context string, as required by
+            // RFC 9964.
+            use ml_dsa::{signature::Verifier, MlDsa44, MlDsa65, MlDsa87, MlDsaParams};
+
+            fn verify<P: MlDsaParams>(
+                akp: &ssi_jwk::AKPParams,
+                data: &[u8],
+                signature: &[u8],
+            ) -> Result<(), Error> {
+                let verifying_key = akp.to_ml_dsa_verifying_key::<P>()?;
+                let signature = ml_dsa::Signature::<P>::try_from(signature)
+                    .map_err(|_| Error::InvalidSignature)?;
+                verifying_key
+                    .verify(data, &signature)
+                    .map_err(|_| Error::InvalidSignature)
+            }
+
+            // The `alg` parameter is required for AKP keys. That it matches
+            // `algorithm` is checked above.
+            if key.algorithm.is_none() {
+                return Err(ssi_jwk::Error::MissingAlgorithm.into());
+            }
+            match algorithm {
+                Algorithm::MlDsa44 => verify::<MlDsa44>(akp, data, signature)?,
+                Algorithm::MlDsa65 => verify::<MlDsa65>(akp, data, signature)?,
+                Algorithm::MlDsa87 => verify::<MlDsa87>(akp, data, signature)?,
+                _ => return Err(Error::UnsupportedAlgorithm(algorithm.to_string())),
+            }
+        }
+        #[cfg(not(feature = "ml-dsa"))]
+        JWKParams::AKP(_) => return Err(Error::MissingFeatures("ml-dsa")),
         _ => {
             return Err(Error::Jwk(ssi_jwk::Error::KeyTypeNotImplemented(Box::new(
                 key.to_public(),
@@ -1314,5 +1381,124 @@ mod tests {
 
         const JWS: &str = "eyJhbGciOiJFUzM4NCJ9.eyJpc3MiOiJkaWQ6ZXhhbXBsZTpmb28iLCJ2cCI6eyJAY29udGV4dCI6WyJodHRwczovL3d3dy53My5vcmcvMjAxOC9jcmVkZW50aWFscy92MSJdLCJ0eXBlIjoiVmVyaWZpYWJsZVByZXNlbnRhdGlvbiJ9fQ.2vpBSFN7DxuS57epgq_e7-NyNiJ5eOOrExmi65C_wtZOC2-9i6fVvMnfUig7QmgiirznAg1wr_b7_kH-bbMCI5Pdf8pAnxQg3LL9I9OhzttyG06qAl9L7BE6aNS-aqnf";
         decode_verify(JWS, &key).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn ml_dsa_sign_verify() {
+        let data = b"asdf";
+        let bad_data = b"no";
+        for (key, algorithm, signature_len) in [
+            (JWK::generate_ml_dsa_44(), Algorithm::MlDsa44, 2420),
+            (JWK::generate_ml_dsa_65(), Algorithm::MlDsa65, 3309),
+            (JWK::generate_ml_dsa_87(), Algorithm::MlDsa87, 4627),
+        ] {
+            let public_key = key.to_public();
+            let sig = sign_bytes(algorithm, data, &key).unwrap();
+            assert_eq!(sig.len(), signature_len);
+            verify_bytes(algorithm, data, &public_key, &sig).unwrap();
+            verify_bytes(algorithm, bad_data, &public_key, &sig).unwrap_err();
+
+            // Tampered and truncated signatures.
+            let mut bad_sig = sig.clone();
+            bad_sig[0] ^= 1;
+            verify_bytes(algorithm, data, &public_key, &bad_sig).unwrap_err();
+            verify_bytes(algorithm, data, &public_key, &sig[1..]).unwrap_err();
+
+            // Another key.
+            let other_key = JWK::ml_dsa_from_seed(algorithm, &[7; 32]).unwrap();
+            verify_bytes(algorithm, data, &other_key, &sig).unwrap_err();
+
+            // A public key cannot sign.
+            sign_bytes(algorithm, data, &public_key).unwrap_err();
+
+            // Compact JWS.
+            let jws = encode_sign(algorithm, "payload", &key).unwrap();
+            let (header, payload) = decode_verify(&jws, &public_key).unwrap();
+            assert_eq!(header.algorithm, algorithm);
+            assert_eq!(payload, b"payload");
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn ml_dsa_algorithm_mismatch() {
+        let data = b"asdf";
+        let key = JWK::generate_ml_dsa_44();
+        let sig = sign_bytes(Algorithm::MlDsa44, data, &key).unwrap();
+
+        // The algorithm must match the key's `alg` parameter.
+        assert!(matches!(
+            sign_bytes(Algorithm::MlDsa65, data, &key),
+            Err(Error::AlgorithmMismatch)
+        ));
+        assert!(matches!(
+            verify_bytes(Algorithm::MlDsa65, data, &key, &sig),
+            Err(Error::AlgorithmMismatch)
+        ));
+        sign_bytes(Algorithm::ES256, data, &key).unwrap_err();
+
+        // A key relabeled with another parameter set is rejected.
+        let relabeled = JWK {
+            algorithm: Some(Algorithm::MlDsa65),
+            ..key.clone()
+        };
+        sign_bytes(Algorithm::MlDsa65, data, &relabeled).unwrap_err();
+        verify_bytes(Algorithm::MlDsa65, data, &relabeled, &sig).unwrap_err();
+
+        // The `alg` parameter is required for AKP keys.
+        let unlabeled = JWK {
+            algorithm: None,
+            ..key
+        };
+        sign_bytes(Algorithm::MlDsa44, data, &unlabeled).unwrap_err();
+        verify_bytes(Algorithm::MlDsa44, data, &unlabeled, &sig).unwrap_err();
+    }
+
+    /// Test vectors from RFC 9964, Appendix A.1.
+    #[test]
+    #[cfg(feature = "ml-dsa")]
+    fn ml_dsa_rfc9964() {
+        #[derive(serde::Deserialize)]
+        struct Example {
+            jwk: JWK,
+            jws: String,
+        }
+
+        for (example, algorithm) in [
+            (
+                include_str!("../../../../../tests/rfc9964-ml-dsa-44.json"),
+                Algorithm::MlDsa44,
+            ),
+            (
+                include_str!("../../../../../tests/rfc9964-ml-dsa-65.json"),
+                Algorithm::MlDsa65,
+            ),
+            (
+                include_str!("../../../../../tests/rfc9964-ml-dsa-87.json"),
+                Algorithm::MlDsa87,
+            ),
+        ] {
+            let example: Example = serde_json::from_str(example).unwrap();
+            assert_eq!(example.jwk.algorithm, Some(algorithm));
+            assert_eq!(
+                example.jwk.key_id.as_deref(),
+                Some(example.jwk.thumbprint().unwrap().as_str())
+            );
+
+            let (header, payload) = decode_verify(&example.jws, &example.jwk.to_public()).unwrap();
+            assert_eq!(header.algorithm, algorithm);
+
+            // The examples use deterministic signatures.
+            let (_, _, signature) = split_jws(&example.jws).unwrap();
+            let expected_signature = sign_bytes_b64(
+                algorithm,
+                example.jws.rsplit_once('.').unwrap().0.as_bytes(),
+                &example.jwk,
+            )
+            .unwrap();
+            assert_eq!(signature, expected_signature);
+            assert!(!payload.is_empty());
+        }
     }
 }

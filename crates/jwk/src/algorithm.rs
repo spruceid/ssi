@@ -211,6 +211,21 @@ algorithms! {
     /// ECDSA using secp256k1 (K-256) and Blake2b.
     ESBlake2bK: "ESBlake2bK",
 
+    /// ML-DSA-44 (FIPS 204), NIST security category 2.
+    ///
+    /// See: <https://www.rfc-editor.org/rfc/rfc9964>
+    MlDsa44: "ML-DSA-44",
+
+    /// ML-DSA-65 (FIPS 204), NIST security category 3.
+    ///
+    /// See: <https://www.rfc-editor.org/rfc/rfc9964>
+    MlDsa65: "ML-DSA-65",
+
+    /// ML-DSA-87 (FIPS 204), NIST security category 5.
+    ///
+    /// See: <https://www.rfc-editor.org/rfc/rfc9964>
+    MlDsa87: "ML-DSA-87",
+
     #[doc(hidden)]
     AleoTestnet1Signature: "AleoTestnet1Signature"
 }

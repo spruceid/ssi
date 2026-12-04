@@ -36,6 +36,15 @@ pub enum Error {
     /// Curve not implemented
     #[error("Curve not implemented: '{0}'")]
     CurveNotImplemented(String),
+    /// Missing algorithm (`alg`) parameter in JWK
+    #[error("Missing algorithm in JWK")]
+    MissingAlgorithm,
+    /// Algorithm (`alg`) parameter not supported for this key type
+    #[error("Unsupported algorithm for this key type: {0}")]
+    UnsupportedKeyAlgorithm(crate::Algorithm),
+    /// Public key parameter does not match the private key
+    #[error("Public key does not match private key")]
+    PublicKeyMismatch,
     /// Missing private key parameter in JWK
     #[error("Missing private key parameter in JWK")]
     MissingPrivateKey,

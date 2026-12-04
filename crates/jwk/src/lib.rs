@@ -40,6 +40,9 @@ pub use bbs::*;
 mod multicodec;
 pub use multicodec::*;
 
+#[cfg(feature = "ml-dsa")]
+mod ml_dsa;
+
 pub mod der;
 
 use der::{
@@ -56,6 +59,8 @@ use serde::{Deserialize, Serialize};
 // RFC 8037 - CFRG ECDH and Signatures in JOSE
 // RFC 8812 - CBOR Object Signing and Encryption (COSE) and JSON Object Signing and Encryption
 //  (JOSE) Registrations for Web Authentication (WebAuthn) Algorithms
+// RFC 9964 - ML-DSA for JSON Object Signing and Encryption (JOSE) and CBOR Object Signing and
+//  Encryption (COSE)
 
 /// Deprecated
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -138,6 +143,7 @@ pub enum Params {
     #[serde(rename = "oct")]
     Symmetric(SymmetricParams),
     OKP(OctetParams),
+    AKP(AKPParams),
 }
 
 impl Drop for ECParams {
@@ -261,6 +267,35 @@ pub struct OctetParams {
 
     // Parameters for Octet Key Pair Private Keys
     #[serde(rename = "d")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<Base64urlUInt>,
+}
+
+impl Drop for AKPParams {
+    fn drop(&mut self) {
+        // Zeroize private key
+        if let Some(ref mut d) = self.private_key {
+            d.zeroize();
+        }
+    }
+}
+
+/// Parameters for Algorithm Key Pair (`AKP`) keys.
+///
+/// The algorithm the key is bound to is given by the required `alg` JWK
+/// parameter ([`JWK::algorithm`]).
+///
+/// See: <https://www.rfc-editor.org/rfc/rfc9964>
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Hash, Eq, Zeroize)]
+pub struct AKPParams {
+    /// Public key.
+    #[serde(rename = "pub")]
+    pub public_key: Base64urlUInt,
+
+    /// Private key.
+    ///
+    /// For ML-DSA keys this is the 32-byte seed.
+    #[serde(rename = "priv")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private_key: Option<Base64urlUInt>,
 }
@@ -443,6 +478,11 @@ impl JWK {
             (Params::OKP(okp1), Params::OKP(okp2)) => {
                 okp1.curve == okp2.curve && okp1.public_key == okp2.public_key
             }
+            (Params::AKP(akp1), Params::AKP(akp2)) => {
+                self.algorithm.is_some()
+                    && self.algorithm == other.algorithm
+                    && akp1.public_key == akp2.public_key
+            }
             (
                 Params::EC(ECParams {
                     curve: Some(crv1),
@@ -508,6 +548,15 @@ impl JWK {
                     .ok_or(Error::MissingKeyValue)?;
                 format!(r#"{{"k":"{}","kty":"oct"}}"#, String::from(k))
             }
+            Params::AKP(akp_params) => {
+                // https://www.rfc-editor.org/rfc/rfc9964#section-6
+                let alg = self.algorithm.ok_or(Error::MissingAlgorithm)?;
+                format!(
+                    r#"{{"alg":"{}","kty":"AKP","pub":"{}"}}"#,
+                    alg.as_str(),
+                    String::from(&akp_params.public_key)
+                )
+            }
         };
         let hash = ssi_crypto::hashes::sha256::sha256(json_string.as_bytes());
         let thumbprint = String::from(Base64urlUInt(hash.to_vec()));
@@ -551,6 +600,7 @@ impl Params {
             Self::RSA(params) => params.is_public(),
             Self::Symmetric(params) => params.is_public(),
             Self::OKP(params) => params.is_public(),
+            Self::AKP(params) => params.is_public(),
         }
     }
 
@@ -561,6 +611,7 @@ impl Params {
             Self::RSA(params) => Self::RSA(params.to_public()),
             Self::Symmetric(params) => Self::Symmetric(params.to_public()),
             Self::OKP(params) => Self::OKP(params.to_public()),
+            Self::AKP(params) => Self::AKP(params.to_public()),
         }
     }
 }
@@ -701,6 +752,20 @@ impl OctetParams {
     pub fn to_public(&self) -> Self {
         Self {
             curve: self.curve.clone(),
+            public_key: self.public_key.clone(),
+            private_key: None,
+        }
+    }
+}
+
+impl AKPParams {
+    pub fn is_public(&self) -> bool {
+        self.private_key.is_none()
+    }
+
+    /// Strip private key material
+    pub fn to_public(&self) -> Self {
+        Self {
             public_key: self.public_key.clone(),
             private_key: None,
         }

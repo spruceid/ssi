@@ -26,6 +26,9 @@ ed25519 = ["ed25519-dalek", "rand", "getrandom"]
 ## Enable RSA keys.
 rsa = ["dep:rsa"]
 
+## Enable ML-DSA (FIPS 204) keys.
+ml-dsa = ["dep:ml-dsa", "rand", "getrandom"]
+
 ## Enable aleo ecosystem keys.
 ##
 ## Not compatible with WASM targets.
@@ -71,6 +74,7 @@ ring = { version = "0.16", optional = true }
 rsa = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 ed25519-dalek = { workspace = true, optional = true, features = ["rand_core"] }
+ml-dsa = { workspace = true, optional = true }
 lazy_static = "1.4"
 bs58 = { workspace = true, features = ["check"], optional = true }
 ssi-bbs = { workspace = true, optional = true }

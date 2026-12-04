@@ -78,6 +78,7 @@ sha2 = "0.10.0"
 sha3 = "0.10.8"
 rsa = "0.6"
 zkryptium = "0.2.2"   # BBS
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc", "zeroize"] }
 
 # other common dependencies
 log = "0.4.21"
@@ -171,6 +172,11 @@ secp256r1 = ["ssi-claims/secp256r1", "ssi-dids/secp256r1"]
 ## This includes:
 ##   - `EcdsaRdfc2019` (requires `w3c`)
 secp384r1 = ["ssi-claims/secp384r1", "ssi-dids/secp384r1"]
+
+## Enable ML-DSA (FIPS 204) keys and signatures, for JWS, JWT and SD-JWT.
+##
+## Keys are encoded as `AKP` JWKs, following RFC 9964.
+ml-dsa = ["ssi-claims/ml-dsa", "ssi-jwk/ml-dsa", "ssi-jws/ml-dsa"]
 
 ## Signature suites based on RSA.
 ##

@@ -8,6 +8,10 @@ description = "Implementation of SD-JWT for the ssi library."
 repository = "https://github.com/spruceid/ssi/"
 documentation = "https://docs.rs/ssi-sd-jwt/"
 
+[features]
+## Enable ML-DSA (FIPS 204) signatures.
+ml-dsa = ["ssi-jwk/ml-dsa", "ssi-jws/ml-dsa"]
+
 [dependencies]
 base64.workspace = true
 rand.workspace = true

@@ -33,6 +33,9 @@ ed25519 = ["ssi-jwk/ed25519", "ed25519-dalek", "rand", "blake2"]
 ## Enable RSA signatures.
 rsa = ["ssi-jwk/rsa", "dep:rsa", "dep:sha2", "rand"]
 
+## Enable ML-DSA (FIPS 204) signatures.
+ml-dsa = ["ssi-jwk/ml-dsa", "dep:ml-dsa"]
+
 ## Enable aleo ecosystem signatures.
 aleo = ["ssi-jwk/aleo"]
 
@@ -58,6 +61,7 @@ ed25519-dalek = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 sha3 = { workspace = true, optional = true }
 rsa = { workspace = true, optional = true }
+ml-dsa = { workspace = true, optional = true }
 rand = { workspace = true, optional = true }
 ring = { version = "0.16", optional = true }
 iref.workspace = true

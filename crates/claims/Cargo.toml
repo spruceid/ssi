@@ -54,6 +54,9 @@ secp384r1 = [
     "ssi-verification-methods/secp384r1",
 ]
 
+# Enables ML-DSA (FIPS 204) signatures for JWS, JWT and SD-JWT.
+ml-dsa = ["ssi-jwk/ml-dsa", "ssi-jws/ml-dsa", "ssi-sd-jwt/ml-dsa"]
+
 # Enables `RsaSignature2018`
 rsa = ["ssi-jws/rsa", "ssi-data-integrity/rsa", "ssi-verification-methods/rsa"]
 
