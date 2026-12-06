@@ -243,7 +243,7 @@
 //!
 //! # Features
 #![doc = document_features::document_features!()]
-#![cfg_attr(docsrs, feature(doc_auto_cfg), feature(doc_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// XSD types.
 #[doc(inline)]
