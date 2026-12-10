@@ -72,7 +72,7 @@ use pairing_plus::{
     serdes::SerDes,
     CurveProjective,
 };
-use rand_old::prelude::*;
+use rand::{rngs::OsRng, CryptoRng, RngCore};
 use serde::{
     de::{SeqAccess, Visitor},
     ser::SerializeTuple,
@@ -80,13 +80,20 @@ use serde::{
 };
 use std::fmt::Formatter;
 use thiserror::Error;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const BLINDING_G1: &[u8] = &[
     185, 201, 5, 142, 138, 68, 184, 112, 20, 249, 139, 228, 225, 129, 141, 183, 24, 248, 178, 213,
     16, 31, 200, 158, 105, 131, 98, 95, 50, 31, 20, 184, 77, 124, 246, 225, 85, 0, 73, 135, 162,
     21, 238, 66, 109, 241, 115, 201,
 ];
+/// Minimum length, in bytes, of a key generation seed (the KeyGen input key material).
+///
+/// The BLS signature draft (draft-irtf-cfrg-bls-signature-05, section 2.3) requires
+/// "IKM MUST be at least 32 bytes long", and the BBS draft (draft-irtf-cfrg-bbs-signatures-15,
+/// section 3.4.1) sets the same minimum for `key_material`.
+pub const MIN_SEED_LEN: usize = 32;
+
 pub const BLINDING_G2: &[u8] = &[
     169, 99, 222, 42, 223, 177, 22, 60, 244, 190, 210, 77, 112, 140, 228, 116, 50, 116, 45, 32,
     128, 178, 87, 62, 190, 46, 25, 168, 105, 143, 96, 197, 65, 206, 192, 0, 252, 177, 151, 131,
@@ -238,6 +245,16 @@ pub struct BlsKeyPair<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes> 
 }
 
 impl<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes> BlsKeyPair<G> {
+    /// Generates a key pair, blinded with the generator `blinder` when one is given.
+    ///
+    /// With `seed`, the keys are derived deterministically from it, so the seed must be secret,
+    /// uniformly random and at least [`MIN_SEED_LEN`] bytes long. Without `seed`, the secret key
+    /// and the blinding factor are each derived from [`MIN_SEED_LEN`] bytes of the operating
+    /// system's CSPRNG.
+    ///
+    /// Fails with [`BlsGenerateKeyPairError::SeedTooShort`] if `seed` is shorter than
+    /// [`MIN_SEED_LEN`], and with [`BlsGenerateKeyPairError::DeserializeBlinder`] if `blinder` is
+    /// not a valid compressed point.
     pub fn new(
         seed: Option<&[u8]>,
         blinder: Option<&[u8]>,
@@ -273,25 +290,32 @@ pub enum BlsGenerateKeyPairError {
     /// Unable to deserialize blinder.
     #[error("Unable to deserialize blinder")]
     DeserializeBlinder(#[source] std::io::Error),
+
+    /// The seed is shorter than [`MIN_SEED_LEN`] bytes.
+    #[error("Key generation seed must be at least {MIN_SEED_LEN} bytes, got {0}")]
+    SeedTooShort(usize),
 }
 
 fn bls_generate_keypair<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes>(
     seed: Option<&[u8]>,
     blinder: Option<&[u8]>,
 ) -> Result<BlsKeyPair<G>, BlsGenerateKeyPairError> {
-    let passed_seed;
+    bls_generate_keypair_with(seed, blinder, &mut OsRng)
+}
+
+/// [`bls_generate_keypair`] drawing the random seed and blinding input from `rng`.
+fn bls_generate_keypair_with<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes>(
+    seed: Option<&[u8]>,
+    blinder: Option<&[u8]>,
+    rng: &mut (impl CryptoRng + RngCore),
+) -> Result<BlsKeyPair<G>, BlsGenerateKeyPairError> {
+    let passed_seed = seed.is_some();
     let seed = match seed {
-        Some(arg) => {
-            passed_seed = true;
-            arg.to_vec()
+        Some(arg) if arg.len() < MIN_SEED_LEN => {
+            return Err(BlsGenerateKeyPairError::SeedTooShort(arg.len()))
         }
-        None => {
-            passed_seed = false;
-            let mut rng = thread_rng();
-            let mut seed_data = vec![0u8, 32];
-            rng.fill_bytes(seed_data.as_mut_slice());
-            seed_data
-        }
+        Some(arg) => Zeroizing::new(arg.to_vec()),
+        None => random_seed(rng),
     };
 
     let sk = gen_sk(seed.as_slice());
@@ -300,15 +324,12 @@ fn bls_generate_keypair<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes
 
     let r = match blinder {
         Some(g) => {
-            let mut data = g.to_vec();
+            let mut data = Zeroizing::new(g.to_vec());
             let mut gg = g;
             if passed_seed {
                 data.extend_from_slice(seed.as_slice());
             } else {
-                let mut rng = thread_rng();
-                let mut blinding_factor = vec![0u8, 32];
-                rng.fill_bytes(blinding_factor.as_mut_slice());
-                data.extend_from_slice(blinding_factor.as_slice());
+                data.extend_from_slice(random_seed(rng).as_slice());
             }
             let mut blinding_g = G::deserialize(&mut gg, true)
                 .map_err(BlsGenerateKeyPairError::DeserializeBlinder)?;
@@ -327,19 +348,149 @@ fn bls_generate_keypair<G: CurveProjective<Engine = Bls12, Scalar = Fr> + SerDes
     })
 }
 
+/// Returns [`MIN_SEED_LEN`] bytes from `rng`.
+fn random_seed(rng: &mut (impl CryptoRng + RngCore)) -> Zeroizing<Vec<u8>> {
+    let mut seed = Zeroizing::new(vec![0u8; MIN_SEED_LEN]);
+    rng.fill_bytes(&mut seed);
+    seed
+}
+
 fn gen_sk(msg: &[u8]) -> Fr {
     use sha2_old::digest::generic_array::{typenum::U48, GenericArray};
     const SALT: &[u8] = b"BLS-SIG-KEYGEN-SALT-";
     // copy of `msg` with appended zero byte
-    let mut msg_prime = Vec::<u8>::with_capacity(msg.as_ref().len() + 1);
+    let mut msg_prime = Zeroizing::new(Vec::<u8>::with_capacity(msg.as_ref().len() + 1));
     msg_prime.extend_from_slice(msg.as_ref());
     msg_prime.extend_from_slice(&[0]);
     // `result` has enough length to hold the output from HKDF expansion
-    let mut result = GenericArray::<u8, U48>::default();
+    let mut result = Zeroizing::new([0u8; 48]);
     assert!(
         hkdf::Hkdf::<sha2_old::Sha256>::new(Some(SALT), &msg_prime[..])
-            .expand(&[0, 48], &mut result)
+            .expand(&[0, 48], &mut result[..])
             .is_ok()
     );
-    Fr::from_okm(&result)
+    Fr::from_okm(GenericArray::<u8, U48>::from_slice(&result[..]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn fr_bytes(x: &Fr) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        x.serialize(&mut bytes, true).unwrap();
+        bytes
+    }
+
+    /// Independently generated keys must all differ.
+    #[test]
+    fn generated_keys_differ() {
+        let keys: HashSet<Vec<u8>> = (0..1024)
+            .map(|_| fr_bytes(&bls_generate_g1_key().unwrap().secret_key.0))
+            .collect();
+        assert_eq!(keys.len(), 1024);
+
+        let a = bls_generate_g2_key().unwrap();
+        let b = bls_generate_g2_key().unwrap();
+        assert_ne!(fr_bytes(&a.secret_key.0), fr_bytes(&b.secret_key.0));
+    }
+
+    #[test]
+    fn generated_blinders_differ() {
+        let blinders: HashSet<Vec<u8>> = (0..1024)
+            .map(|_| fr_bytes(&bls_generate_blinded_g1_key().unwrap().blinder.unwrap()))
+            .collect();
+        assert_eq!(blinders.len(), 1024);
+    }
+
+    /// Records the length of every request and fills with 0, 1, 2, ...
+    #[derive(Default)]
+    struct RecordingRng {
+        requests: Vec<usize>,
+        next: u8,
+    }
+
+    impl RngCore for RecordingRng {
+        fn next_u32(&mut self) -> u32 {
+            unimplemented!("key generation only uses fill_bytes")
+        }
+
+        fn next_u64(&mut self) -> u64 {
+            unimplemented!("key generation only uses fill_bytes")
+        }
+
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            self.requests.push(dest.len());
+            for b in dest {
+                *b = self.next;
+                self.next = self.next.wrapping_add(1);
+            }
+        }
+
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for RecordingRng {}
+
+    #[test]
+    fn random_draws_are_min_seed_len() {
+        let mut rng = RecordingRng::default();
+        let kp = bls_generate_keypair_with::<G2>(None, None, &mut rng).unwrap();
+        assert_eq!(rng.requests, [MIN_SEED_LEN]);
+        // The draw is the seed: bytes 0..32 give the known-answer key.
+        assert_eq!(hex(&kp.secret_key.0), KAT_SK);
+
+        let mut rng = RecordingRng::default();
+        bls_generate_keypair_with::<G2>(None, Some(BLINDING_G2), &mut rng).unwrap();
+        assert_eq!(rng.requests, [MIN_SEED_LEN, MIN_SEED_LEN]);
+
+        let mut rng = RecordingRng::default();
+        let seed = [7u8; MIN_SEED_LEN];
+        bls_generate_keypair_with::<G2>(Some(&seed), Some(BLINDING_G2), &mut rng).unwrap();
+        assert!(rng.requests.is_empty());
+    }
+
+    #[test]
+    fn short_seed_is_refused() {
+        for len in [0, 2, MIN_SEED_LEN - 1] {
+            let seed = vec![7u8; len];
+            assert!(matches!(
+                BlsKeyPair::<G2>::new(Some(&seed), None),
+                Err(BlsGenerateKeyPairError::SeedTooShort(l)) if l == len
+            ));
+            assert!(matches!(
+                BlsKeyPair::<G2>::new(Some(&seed), Some(BLINDING_G2)),
+                Err(BlsGenerateKeyPairError::SeedTooShort(l)) if l == len
+            ));
+        }
+    }
+
+    /// Keys derived from the seed 0x00, 0x01, ..., 0x1f by ssi-crypto 0.2.1.
+    const KAT_SK: &str = "4a18022aa9097511134fcf6c024da289058c76d14de712ba264e50e306b6d6e3";
+    const KAT_BLINDER: &str = "45e827c26e56bd00cf4cddc1a6f535bac491ce5eea201dd02d9fb7a9bd4d94fe";
+    const KAT_BLINDED_G2_PK: &str = "884fbd7f19e39129c97191a128ff0aa86bce729cf21f4bb42ad2e42a2ebf4ce85f545b0d3538d90b1707174948145b55045ec5c7c5f03151f3131b0a416a8661d460be45957650b72c4688762d3be1a0fa03a459c6486abdcbe8b6f1ed0876f1";
+    const KAT_G1_PK: &str = "8f336467f057b373bb3c43815a10ec131119d1bf50c14fa3f9ad86c0ec074f920f936a5315a8365a37fee0afa34c32c6";
+
+    fn hex(x: &impl SerDes) -> String {
+        let mut bytes = Vec::new();
+        x.serialize(&mut bytes, true).unwrap();
+        hex::encode(bytes)
+    }
+
+    #[test]
+    fn seeded_keys_match_known_answers() {
+        let seed: Vec<u8> = (0u8..32).collect();
+        let kp = BlsKeyPair::<G2>::new(Some(&seed), Some(BLINDING_G2)).unwrap();
+        assert_eq!(hex(&kp.secret_key.0), KAT_SK);
+        assert_eq!(hex(&kp.blinder.unwrap()), KAT_BLINDER);
+        assert_eq!(hex(&kp.public_key.0), KAT_BLINDED_G2_PK);
+
+        let kp = BlsKeyPair::<G1>::new(Some(&seed), None).unwrap();
+        assert_eq!(hex(&kp.secret_key.0), KAT_SK);
+        assert_eq!(hex(&kp.public_key.0), KAT_G1_PK);
+    }
 }
