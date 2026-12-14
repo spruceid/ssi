@@ -91,6 +91,22 @@ mod tests {
     }
 
     #[test]
+    fn deserialize_rejects_status_size_0() {
+        let status_list: serde_json::Value = serde_json::from_str(STATUS_LIST).unwrap();
+        let mut status_list = status_list.as_object().unwrap().clone();
+        status_list.insert("statusSize".to_owned(), 0.into());
+        status_list.insert(
+            "encodedList".to_owned(),
+            serde_json::to_value(EncodedList::encode(&[0; 16])).unwrap(),
+        );
+        let json = serde_json::to_string(&status_list).unwrap();
+
+        let result =
+            serde_json::from_str::<BitstringStatusList>(&json).map(|list| list.decode().is_ok());
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn serialize() {
         let expected: serde_json::Value = serde_json::from_str(STATUS_LIST).unwrap();
 

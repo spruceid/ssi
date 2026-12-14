@@ -39,7 +39,8 @@ impl TryFrom<u8> for StatusSize {
     type Error = InvalidStatusSize;
 
     fn try_from(value: u8) -> Result<Self, Self::Error> {
-        if value <= 8 {
+        // A status takes at least one bit and at most one byte.
+        if (1..=8).contains(&value) {
             Ok(Self(value))
         } else {
             Err(InvalidStatusSize(value))
@@ -753,6 +754,21 @@ mod tests {
     #[test]
     fn deserialize_status_size_3() {
         assert!(serde_json::from_str::<StatusSize>("3").is_ok())
+    }
+
+    #[test]
+    fn status_size_rejects_zero() {
+        assert!(StatusSize::try_from(0u8).is_err())
+    }
+
+    #[test]
+    fn deserialize_status_size_0() {
+        assert!(serde_json::from_str::<StatusSize>("0").is_err())
+    }
+
+    #[test]
+    fn deserialize_status_size_8() {
+        assert!(serde_json::from_str::<StatusSize>("8").is_ok())
     }
 
     #[test]
