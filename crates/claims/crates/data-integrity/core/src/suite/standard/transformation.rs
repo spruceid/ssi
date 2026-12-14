@@ -23,6 +23,9 @@ pub enum TransformationError {
     #[error("proof configuration expansion failed: {0}")]
     ProofConfigurationExpansion(#[from] ConfigurationExpansionError),
 
+    #[error("RDF canonicalization failed: {0}")]
+    Canonicalization(#[from] ssi_rdf::urdna2015::TooComplex),
+
     #[error("JSON serialization failed: {0}")]
     JsonSerialization(#[from] json_syntax::SerializeError),
 

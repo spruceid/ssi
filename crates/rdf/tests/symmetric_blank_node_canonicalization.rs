@@ -33,7 +33,9 @@ fn sorted_lines(s: &str) -> Vec<&str> {
 #[test]
 fn symmetric_lists_canonicalization_is_idempotent() {
     let quads = parse_nquads(CREDENTIAL3_CANONICAL);
-    let out = normalize(quads.iter().map(LexicalQuad::as_lexical_quad_ref)).into_nquads();
+    let out = normalize(quads.iter().map(LexicalQuad::as_lexical_quad_ref))
+        .expect("within the default limits")
+        .into_nquads();
 
     let got = sorted_lines(&out);
     let expected = sorted_lines(CREDENTIAL3_CANONICAL);

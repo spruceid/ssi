@@ -33,7 +33,7 @@ where
         .collect();
 
     let canonical_id_map =
-        ssi_rdf::urdna2015::normalize(quads.iter().map(Quad::as_lexical_quad_ref))
+        ssi_rdf::urdna2015::normalize(quads.iter().map(Quad::as_lexical_quad_ref))?
             .into_substitution();
 
     Ok(TransformedDerived {
