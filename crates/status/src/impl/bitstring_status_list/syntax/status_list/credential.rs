@@ -172,6 +172,10 @@ pub enum DecodeError {
 
     #[error("GZIP error: {0}")]
     Gzip(io::Error),
+
+    /// The bitstring decompresses to more than `limit` bytes.
+    #[error("decompressed status list exceeds the limit of {limit} bytes")]
+    TooLarge { limit: u64 },
 }
 
 impl EncodedStatusMap for BitstringStatusListCredential {
