@@ -1,5 +1,5 @@
 use iref::{Iri, Uri, UriBuf};
-use json_patch::patch;
+use json_patch::{patch, Patch, PatchOperation};
 use serde::Deserialize;
 use ssi_dids_core::{
     document::{
@@ -15,14 +15,68 @@ use ssi_dids_core::{
 use ssi_jwk::{p256_parse, secp256k1_parse, Base64urlUInt, OctetParams, Params, JWK};
 use ssi_jws::{decode_unverified, decode_verify};
 use static_iref::iri;
-use std::{collections::BTreeMap, future::Future};
+use std::{collections::BTreeMap, future::Future, io};
 
 mod explorer;
 mod prefix;
 
 pub use prefix::*;
 
+/// Maximum length, in bytes, of the `updates` resolution option.
+///
+/// A longer value is refused with [`Error::InvalidOptions`] before it is
+/// parsed.
+pub const MAX_UPDATES_LEN: usize = 256 * 1024;
+
+/// Maximum number of signed patches applied in one resolution.
+///
+/// More patches are refused with [`UpdateError::TooManyPatches`] before any
+/// of them is verified or applied.
+pub const MAX_SIGNED_PATCHES: usize = 16;
+
+/// Maximum number of operations in one signed patch.
+///
+/// A patch with more operations is refused with
+/// [`UpdateError::TooManyOperations`].
+pub const MAX_PATCH_OPERATIONS: usize = 256;
+
+/// Maximum size, in bytes, of the DID document serialized as compact JSON
+/// while signed patches are applied.
+///
+/// The limit applies to an upper bound on the size, kept per resolution: the
+/// size of the document before any patch, plus the size of every value an
+/// operation inserts (the `value` of `add` and `replace`, the value at `from`
+/// for `copy`). `remove`, `move` and `test` add nothing, and replaced or
+/// removed values are not subtracted. Each operation is checked before it is
+/// applied, and every size is measured with a serializer that stops once the
+/// limit is passed, so the total measuring work stays about this limit.
+/// Object keys and separators that operations write are not counted; they come
+/// from the patch text, which [`MAX_UPDATES_LEN`] bounds.
+///
+/// An operation that takes the bound past this limit is refused with
+/// [`UpdateError::DocumentTooLarge`].
+pub const MAX_PATCHED_DOCUMENT_SIZE: usize = 1024 * 1024;
+
+/// Maximum nesting depth of the DID document while signed patches are
+/// applied.
+///
+/// The depth is the number of nested objects and arrays on the deepest path
+/// (a document with only scalar properties has depth 1). The document is
+/// checked before any patch is applied, and each `add`, `replace`, `copy` and
+/// `move` is checked before it is applied: the depth of the value at its
+/// destination is the number of tokens in the target JSON pointer plus the
+/// depth of the value. For `move` the depth of the moved value is not
+/// measured; it is bounded by the deepest depth the document can have reached
+/// minus the number of tokens in `from`. Depths are computed without
+/// recursion.
+///
+/// An operation past this limit is refused with
+/// [`UpdateError::DocumentTooDeep`].
+pub const MAX_PATCHED_DOCUMENT_DEPTH: usize = 64;
+
+/// Error raised while applying off-chain DID document updates.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum UpdateError {
     #[error("missing key id in patch")]
     MissingPatchKeyId,
@@ -59,6 +113,146 @@ pub enum UpdateError {
 
     #[error("invalid patched document: {0}")]
     InvalidPatchedDocument(serde_json::Error),
+
+    /// The `updates` option holds more than [`MAX_SIGNED_PATCHES`] patches.
+    #[error("too many signed patches: {0} (at most {MAX_SIGNED_PATCHES})")]
+    TooManyPatches(usize),
+
+    /// A signed patch holds more than [`MAX_PATCH_OPERATIONS`] operations.
+    #[error("too many operations in patch: {0} (at most {MAX_PATCH_OPERATIONS})")]
+    TooManyOperations(usize),
+
+    /// The document, or a patch operation applied to it, passes
+    /// [`MAX_PATCHED_DOCUMENT_SIZE`].
+    #[error("patched document is larger than {MAX_PATCHED_DOCUMENT_SIZE} bytes")]
+    DocumentTooLarge,
+
+    /// The document, or a patch operation applied to it, passes
+    /// [`MAX_PATCHED_DOCUMENT_DEPTH`].
+    #[error("patched document is nested deeper than {MAX_PATCHED_DOCUMENT_DEPTH} levels")]
+    DocumentTooDeep,
+}
+
+/// [`io::Write`] sink that counts bytes and fails once more than `limit`
+/// bytes have been written.
+struct SizeLimitWriter {
+    written: usize,
+    limit: usize,
+}
+
+impl io::Write for SizeLimitWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len());
+        if self.written > self.limit {
+            Err(io::Error::other("size limit exceeded"))
+        } else {
+            Ok(buf.len())
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Returns the length of `value` serialized as compact JSON, or `None` if it
+/// is longer than `limit` bytes.
+///
+/// Serialization stops as soon as the limit is passed, so this walks at most
+/// about `limit` bytes of output and allocates nothing for it.
+fn json_size(value: &serde_json::Value, limit: usize) -> Option<usize> {
+    let mut writer = SizeLimitWriter { written: 0, limit };
+    let _ = serde_json::to_writer(&mut writer, value);
+    (writer.written <= limit).then_some(writer.written)
+}
+
+/// Returns the number of nested objects and arrays on the deepest path of
+/// `value` (0 for a scalar).
+///
+/// Uses an explicit stack, so a deeply nested value cannot overflow the call
+/// stack.
+fn json_depth(value: &serde_json::Value) -> usize {
+    let mut max = 0;
+    let mut stack = vec![(value, 0)];
+    while let Some((value, depth)) = stack.pop() {
+        match value {
+            serde_json::Value::Array(items) => {
+                max = max.max(depth + 1);
+                stack.extend(items.iter().map(|item| (item, depth + 1)));
+            }
+            serde_json::Value::Object(entries) => {
+                max = max.max(depth + 1);
+                stack.extend(entries.values().map(|item| (item, depth + 1)));
+            }
+            _ => {}
+        }
+    }
+    max
+}
+
+/// Number of reference tokens in a JSON pointer.
+fn pointer_len(pointer: &str) -> usize {
+    pointer.matches('/').count()
+}
+
+/// Upper bounds on the size and depth of a DID document while the signed
+/// patches of one resolution are applied to it, following the rules of
+/// [`MAX_PATCHED_DOCUMENT_SIZE`] and [`MAX_PATCHED_DOCUMENT_DEPTH`].
+struct PatchBudget {
+    /// Starting size plus the size of every value inserted so far.
+    size: usize,
+
+    /// Deepest depth the document can have reached.
+    depth: usize,
+}
+
+impl PatchBudget {
+    /// Measures the document before any patch is applied.
+    fn new(doc: &serde_json::Value) -> Result<Self, UpdateError> {
+        let size =
+            json_size(doc, MAX_PATCHED_DOCUMENT_SIZE).ok_or(UpdateError::DocumentTooLarge)?;
+        let mut budget = Self { size, depth: 0 };
+        budget.admit_depth(json_depth(doc))?;
+        Ok(budget)
+    }
+
+    /// Checks `operation` against the limits before it is applied to `doc`,
+    /// and adds what it inserts to the bounds.
+    fn admit(
+        &mut self,
+        doc: &serde_json::Value,
+        operation: &PatchOperation,
+    ) -> Result<(), UpdateError> {
+        let (path, inserted) = match operation {
+            PatchOperation::Add(op) => (&op.path, &op.value),
+            PatchOperation::Replace(op) => (&op.path, &op.value),
+            PatchOperation::Copy(op) => match doc.pointer(&op.from) {
+                Some(value) => (&op.path, value),
+                // Nothing to copy: applying the operation fails.
+                None => return Ok(()),
+            },
+            PatchOperation::Move(op) => {
+                let moved_depth = self.depth.saturating_sub(pointer_len(&op.from));
+                return self.admit_depth(pointer_len(&op.path) + moved_depth);
+            }
+            PatchOperation::Remove(_) | PatchOperation::Test(_) => return Ok(()),
+        };
+
+        // The size is measured first: it stops at the remaining budget, which
+        // also bounds the work of measuring the depth below.
+        let size = json_size(inserted, MAX_PATCHED_DOCUMENT_SIZE - self.size)
+            .ok_or(UpdateError::DocumentTooLarge)?;
+        self.size += size;
+        self.admit_depth(pointer_len(path) + json_depth(inserted))
+    }
+
+    fn admit_depth(&mut self, depth: usize) -> Result<(), UpdateError> {
+        if depth > MAX_PATCHED_DOCUMENT_DEPTH {
+            return Err(UpdateError::DocumentTooDeep);
+        }
+        self.depth = self.depth.max(depth);
+        Ok(())
+    }
 }
 
 /// `did:tz` DID Method
@@ -72,6 +266,14 @@ pub enum UpdateError {
 ///
 /// ## `updates`
 /// [Off-Chain DID Document Updates](https://did-tezos.spruceid.com/#off-chain-did-document-updates), as specified in the Tezos DID Method Specification.
+///
+/// Updates are bounded: the option may hold at most [`MAX_UPDATES_LEN`]
+/// bytes, at most [`MAX_SIGNED_PATCHES`] signed patches of at most
+/// [`MAX_PATCH_OPERATIONS`] operations each. The starting document plus every
+/// value the operations insert may not exceed [`MAX_PATCHED_DOCUMENT_SIZE`]
+/// bytes of JSON (removed or replaced values are not subtracted), and the
+/// document may not be nested deeper than [`MAX_PATCHED_DOCUMENT_DEPTH`]
+/// levels. Resolution fails when a limit is passed.
 ///
 /// ## `public_key`
 /// Public key in Base58 format ([publicKeyBase58](https://w3c-ccg.github.io/security-vocab/#publicKeyBase58)) to add to a [derived DID document (implicit resolution)](https://did-tezos.spruceid.com/#deriving-did-documents).
@@ -175,6 +377,9 @@ impl DIDMethodResolver for DIDTz {
 
         if let Some(updates_metadata) = options.parameters.additional.get("updates") {
             let conversion: String = match updates_metadata {
+                Parameter::String(s) if s.len() > MAX_UPDATES_LEN => {
+                    return Err(Error::InvalidOptions)
+                }
                 Parameter::String(s) => s.clone(),
                 // Parameter::Map(m) => match serde_json::to_string(m) {
                 //     Ok(s) => s.clone(),
@@ -347,7 +552,7 @@ fn decode_public_key(public_key: &str) -> Result<Vec<u8>, UpdateError> {
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct SignedIetfJsonPatchPayload {
-    ietf_json_patch: serde_json::Value,
+    ietf_json_patch: Patch,
 }
 
 #[derive(Deserialize)]
@@ -517,6 +722,12 @@ impl DIDTz {
         Box::pin(async move {
             match updates {
                 Updates::SignedIetfJsonPatch(patches) => {
+                    if patches.len() > MAX_SIGNED_PATCHES {
+                        return Err(UpdateError::TooManyPatches(patches.len()));
+                    }
+
+                    let mut budget = PatchBudget::new(&serde_json::to_value(&*doc).unwrap())?;
+
                     for jws in patches {
                         let mut doc_json = serde_json::to_value(&*doc).unwrap();
                         let (patch_metadata, _) =
@@ -595,18 +806,24 @@ impl DIDTz {
                             };
                             let (_, patch_) =
                                 decode_verify(&jws, &jwk).map_err(UpdateError::InvalidJws)?;
-                            patch(
-                                &mut doc_json,
-                                &serde_json::from_slice(
-                                    serde_json::from_slice::<SignedIetfJsonPatchPayload>(&patch_)
-                                        .map_err(UpdateError::InvalidPatch)?
-                                        .ietf_json_patch
-                                        .to_string()
-                                        .as_bytes(),
-                                )
-                                .map_err(UpdateError::InvalidPatch)?,
-                            )
-                            .map_err(UpdateError::Patch)?;
+                            let Patch(operations) =
+                                serde_json::from_slice::<SignedIetfJsonPatchPayload>(&patch_)
+                                    .map_err(UpdateError::InvalidPatch)?
+                                    .ietf_json_patch;
+                            if operations.len() > MAX_PATCH_OPERATIONS {
+                                return Err(UpdateError::TooManyOperations(operations.len()));
+                            }
+
+                            // Operations are applied one at a time so each
+                            // one can be checked against the size and depth
+                            // limits before it runs. `doc_json` is a copy: if
+                            // an operation fails, the whole patch is dropped
+                            // and `doc` is unchanged.
+                            for operation in operations {
+                                budget.admit(&doc_json, &operation)?;
+                                patch(&mut doc_json, &Patch(vec![operation]))
+                                    .map_err(UpdateError::Patch)?;
+                            }
 
                             *doc = serde_json::from_value(doc_json)
                                 .map_err(UpdateError::InvalidPatchedDocument)?;
@@ -811,5 +1028,369 @@ mod tests {
                 property_set: BTreeMap::new()
             }
         );
+    }
+
+    const TZ1_ADDRESS: &str = "tz1VSUr8wwNhLAzempoch5d6hLRiTh8Cjcjb";
+    const TZ1_PK: &str = "edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn";
+    const TZ1_SK: &str = "edsk3QoqBuvdamxouPhin7swCvkQNgq4jP5KZPbwWNnwdZpSpJiEbq";
+
+    /// Derived tz1 document and the matching signing key.
+    fn tz1_fixture() -> (Document, JWK) {
+        let did = format!("did:tz:sandbox:{TZ1_ADDRESS}");
+        let doc: Document = serde_json::from_value(json!({
+            "@context": "https://www.w3.org/ns/did/v1",
+            "id": did,
+            "authentication": [{
+                "id": format!("{did}#blockchainAccountId"),
+                "type": "Ed25519PublicKeyBLAKE2BDigestSize20Base58CheckEncoded2021",
+                "controller": did,
+                "blockchainAccountId": format!("tezos:sandbox:{TZ1_ADDRESS}"),
+                "publicKeyBase58": TZ1_PK
+            }],
+            "service": [{
+                "id": format!("{did}#discovery"),
+                "type": "TezosDiscoveryService",
+                "serviceEndpoint": "test_service"
+            }]
+        }))
+        .unwrap();
+        let key = JWK {
+            key_id: Some(format!("{did}#blockchainAccountId")),
+            ..ssi_tzkey::jwk_from_tezos_key(TZ1_SK).unwrap()
+        };
+        (doc, key)
+    }
+
+    fn sign_patch(key: &JWK, operations: serde_json::Value) -> String {
+        let payload = json!({ "ietf-json-patch": operations }).to_string();
+        encode_sign(ssi_jwk::Algorithm::EdDSA, &payload, key).unwrap()
+    }
+
+    #[tokio::test]
+    async fn json_patch_count_limit() {
+        let (doc, key) = tz1_fixture();
+        let jws = sign_patch(
+            &key,
+            json!([{ "op": "test", "path": "/id", "value": doc.id.as_str() }]),
+        );
+
+        let mut at_limit = doc.clone();
+        DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut at_limit,
+                Updates::SignedIetfJsonPatch(vec![jws.clone(); MAX_SIGNED_PATCHES]),
+            )
+            .await
+            .unwrap();
+
+        let mut over_limit = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut over_limit,
+                Updates::SignedIetfJsonPatch(vec![jws; MAX_SIGNED_PATCHES + 1]),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, UpdateError::TooManyPatches(n) if n == MAX_SIGNED_PATCHES + 1),
+            "{err:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn json_patch_operation_limit() {
+        let (doc, key) = tz1_fixture();
+        let op = json!({ "op": "test", "path": "/id", "value": doc.id.as_str() });
+
+        let at_limit = sign_patch(&key, json!(vec![op.clone(); MAX_PATCH_OPERATIONS]));
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![at_limit]),
+            )
+            .await
+            .unwrap();
+
+        let over_limit = sign_patch(&key, json!(vec![op; MAX_PATCH_OPERATIONS + 1]));
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![over_limit]),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, UpdateError::TooManyOperations(n) if n == MAX_PATCH_OPERATIONS + 1),
+            "{err:?}"
+        );
+    }
+
+    /// Patch that inserts an array of about 2^`copies` KiB at `/d`, with one
+    /// `add` and `copies` `copy` operations.
+    fn array_patch(copies: usize) -> serde_json::Value {
+        let mut ops = vec![json!({ "op": "add", "path": "/d", "value": ["x".repeat(1024)] })];
+        ops.extend(std::iter::repeat_n(
+            json!({ "op": "copy", "from": "/d", "path": "/d/-" }),
+            copies,
+        ));
+        json!(ops)
+    }
+
+    #[tokio::test]
+    async fn json_patch_document_size_limit() {
+        let (doc, key) = tz1_fixture();
+
+        // 1 KiB * 2^8 = 256 KiB: under the limit.
+        let under_limit = sign_patch(&key, array_patch(8));
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![under_limit]),
+            )
+            .await
+            .unwrap();
+        assert!(d.property_set.contains_key("d"));
+
+        // Over the limit: the operation that takes the document past
+        // `MAX_PATCHED_DOCUMENT_SIZE` is refused.
+        let over_limit = sign_patch(&key, array_patch(20));
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![over_limit]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UpdateError::DocumentTooLarge), "{err:?}");
+        // A refused patch leaves the document unchanged.
+        assert!(!d.property_set.contains_key("d"));
+    }
+
+    /// Object nested `depth` levels deep: `{"a":{"a":...{}}}`.
+    fn nested_object(depth: usize) -> serde_json::Value {
+        let mut value = json!({});
+        for _ in 1..depth {
+            value = json!({ "a": value });
+        }
+        value
+    }
+
+    #[tokio::test]
+    async fn json_patch_document_depth_limit() {
+        let (doc, key) = tz1_fixture();
+
+        // `/x` is one token below the root, so a value of depth
+        // `MAX_PATCHED_DOCUMENT_DEPTH - 1` puts the document exactly at the
+        // limit.
+        let at_limit = sign_patch(
+            &key,
+            json!([{ "op": "add", "path": "/x", "value": nested_object(MAX_PATCHED_DOCUMENT_DEPTH - 1) }]),
+        );
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![at_limit]),
+            )
+            .await
+            .unwrap();
+        assert!(d.property_set.contains_key("x"));
+
+        let over_limit = sign_patch(
+            &key,
+            json!([{ "op": "add", "path": "/x", "value": nested_object(MAX_PATCHED_DOCUMENT_DEPTH) }]),
+        );
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![over_limit]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UpdateError::DocumentTooDeep), "{err:?}");
+        assert!(!d.property_set.contains_key("x"));
+    }
+
+    #[test]
+    fn json_patch_nesting_copies_refused_without_recursion() {
+        let (doc, key) = tz1_fixture();
+
+        // Each copy of `/x` into `/x/a` nests the value one level deeper.
+        let mut ops = vec![json!({ "op": "add", "path": "/x", "value": {} })];
+        ops.extend(std::iter::repeat_n(
+            json!({ "op": "copy", "from": "/x", "path": "/x/a" }),
+            200,
+        ));
+        let jws = sign_patch(&key, json!(ops));
+
+        // A small stack shows that nothing walks the nesting recursively
+        // before the patch is refused.
+        let err = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let mut d = doc;
+                let err = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .unwrap()
+                    .block_on(DIDTZ.tier3_updates(
+                        Prefix::TZ1,
+                        &mut d,
+                        Updates::SignedIetfJsonPatch(vec![jws]),
+                    ))
+                    .unwrap_err();
+                assert!(!d.property_set.contains_key("x"));
+                err
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(matches!(err, UpdateError::DocumentTooDeep), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn json_patch_move_depth_limit() {
+        let (doc, key) = tz1_fixture();
+
+        // Each round moves `/x` one level deeper without copying it.
+        let mut ops = vec![json!({ "op": "add", "path": "/x", "value": {} })];
+        for _ in 0..80 {
+            ops.push(json!({ "op": "add", "path": "/p", "value": {} }));
+            ops.push(json!({ "op": "move", "from": "/x", "path": "/p/x" }));
+            ops.push(json!({ "op": "move", "from": "/p", "path": "/x" }));
+        }
+        let jws = sign_patch(&key, json!(ops));
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(Prefix::TZ1, &mut d, Updates::SignedIetfJsonPatch(vec![jws]))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UpdateError::DocumentTooDeep), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn json_patch_tests_on_large_document() {
+        let (doc, key) = tz1_fixture();
+
+        // One patch brings the document close to the size limit, then the
+        // other patches run as many `test` operations as allowed. `test`
+        // inserts nothing, so the document is not measured again for them.
+        let grow = sign_patch(
+            &key,
+            json!([{
+                "op": "add",
+                "path": "/big",
+                "value": "x".repeat(MAX_PATCHED_DOCUMENT_SIZE - 2048)
+            }]),
+        );
+        let test = sign_patch(
+            &key,
+            json!(vec![
+                json!({ "op": "test", "path": "/id", "value": doc.id.as_str() });
+                MAX_PATCH_OPERATIONS
+            ]),
+        );
+        let mut patches = vec![grow];
+        patches.extend(std::iter::repeat_n(test, MAX_SIGNED_PATCHES - 1));
+
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(Prefix::TZ1, &mut d, Updates::SignedIetfJsonPatch(patches))
+            .await
+            .unwrap();
+        assert!(d.property_set.contains_key("big"));
+    }
+
+    #[test]
+    fn json_size_stops_at_limit() {
+        let value = json!({ "a": "x".repeat(100) });
+        let len = serde_json::to_string(&value).unwrap().len();
+        assert_eq!(json_size(&value, len), Some(len));
+        assert_eq!(json_size(&value, len - 1), None);
+    }
+
+    #[test]
+    fn json_depth_counts_containers() {
+        assert_eq!(json_depth(&json!("x")), 0);
+        assert_eq!(json_depth(&json!({})), 1);
+        assert_eq!(json_depth(&json!({ "a": [1, { "b": [] }], "c": {} })), 4);
+        assert_eq!(json_depth(&nested_object(1000)), 1000);
+    }
+
+    /// Resolves `did:tz:<TZ1_ADDRESS>` with the given `updates` option against
+    /// a local indexer stub that knows no DID manager contract.
+    async fn resolve_tz1_with_updates(updates: String) -> Result<Output<Vec<u8>>, Error> {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let mock_server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("v1/contracts"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+            .mount(&mock_server)
+            .await;
+
+        let did_tz = DIDTz::new(Some(UriBuf::new(mock_server.uri().into_bytes()).unwrap()));
+        let mut options = resolution::Options::default();
+        options.parameters.additional.insert(
+            "public_key".to_owned(),
+            Parameter::String(TZ1_PK.to_owned()),
+        );
+        options
+            .parameters
+            .additional
+            .insert("updates".to_owned(), Parameter::String(updates));
+        did_tz
+            .resolve_method_representation(TZ1_ADDRESS, options)
+            .await
+    }
+
+    #[tokio::test]
+    async fn updates_option_length_limit() {
+        let did = format!("did:tz:{TZ1_ADDRESS}");
+        let key = JWK {
+            key_id: Some(format!("{did}#blockchainAccountId")),
+            ..ssi_tzkey::jwk_from_tezos_key(TZ1_SK).unwrap()
+        };
+        let jws = sign_patch(
+            &key,
+            json!([{
+                "op": "add",
+                "path": "/service",
+                "value": [{
+                    "id": "http://example.org/test_service_id",
+                    "type": "test_service",
+                    "serviceEndpoint": "http://example.org/test_service_endpoint"
+                }]
+            }]),
+        );
+
+        let valid = json!({ "type": "signed-ietf-json-patch", "value": [jws] }).to_string();
+
+        // Trailing whitespace pads the valid value to exactly the limit.
+        let at_limit = format!("{valid}{}", " ".repeat(MAX_UPDATES_LEN - valid.len()));
+        assert_eq!(at_limit.len(), MAX_UPDATES_LEN);
+        let output = resolve_tz1_with_updates(at_limit.clone()).await.unwrap();
+        let resolved: serde_json::Value = serde_json::from_slice(&output.document).unwrap();
+        assert_eq!(
+            resolved["service"][0]["id"],
+            "http://example.org/test_service_id"
+        );
+
+        let too_long = format!("{at_limit} ");
+        let err = resolve_tz1_with_updates(too_long).await.unwrap_err();
+        assert!(matches!(err, Error::InvalidOptions), "{err:?}");
     }
 }
