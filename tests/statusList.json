@@ -10,18 +10,16 @@
   ],
   "credentialSubject": {
     "type": "StatusList2021",
-    "encodedList": "H4sIAAAAAAAA_-3AMQ0AAAACIGf_0MbwgQYAAAAAAAAAAAAAAAAAAAB4G7mHB0sAQAAA"
+    "encodedList": "H4sIAAAAAAAA_-3AsQAAAAACsNDypwqjZ2sAAAAAAAAAAAAAAAAAAACAtwE3F1_NAEAAAA"
   },
   "issuer": "did:example:12345",
-  "issuanceDate": "2022-04-12T21:48:38.044Z",
+  "issuanceDate": "2026-12-09T03:12:19.601Z",
   "proof": {
-    "@context": [
-      "https://w3id.org/security/suites/jws-2020/v1"
-    ],
+    "@context": "https://w3id.org/security/suites/jws-2020/v1",
     "type": "JsonWebSignature2020",
-    "proofPurpose": "assertionMethod",
+    "created": "2026-12-09T03:12:19.602Z",
     "verificationMethod": "did:example:12345#key1",
-    "created": "2022-04-12T21:48:38.044Z",
-    "jws": "eyJhbGciOiJQUzI1NiIsImNyaXQiOlsiYjY0Il0sImI2NCI6ZmFsc2V9..feXmGMLFgZ5j0dvUUy2IM43y3TOr_2KfoWAyAPScQByGIb0LNJNJgFRK69XMdAvBkR7ZjVcXq509y7aLJh3Up_mDL6xIW39pVSKi2K7eUAsLzrl-pVNghKUztZ8-2VrnfJD2S64WcjSb2MR3tFuAEZrKzGUE5-loRPjT4GkPv4xQxQjujk9gZDdrOFpZemI5cGaPR5tvelZeXdqpoapzPWU19v4j_d8QQCSO1P5eZfcNXlE953Z17Wfu1G0-jVNc-cf_JhOWImxuWb4d30gHeh3y7tqU2fdgHMkO9VaRD-dNYD1RByLTgkfLFhKtd5Ikag-S0jz7ZBCFTps0VjHIDQ"
+    "proofPurpose": "assertionMethod",
+    "jws": "eyJhbGciOiJQUzI1NiIsImNyaXQiOlsiYjY0Il0sImI2NCI6ZmFsc2V9..LuqLMgUK-09vif30WVlxDoclgAoIiD_WvpZ13S6KCb-UIfT4IL8FICuqn8chWA4Kl-PwyM6yGqxl9CZfGlEsemBpDnJ9Yfq2HPoTPwMh3oquhczcQYuZdKseo6G4hN7V1yWBipsDKcSDe4TAmmoqhjE-zSF1DjE3JqcNQXYry6JpQJoqo3uz9NU1wfOMYqxotpqFGxB5jdk_eGhwqZl0pSMp89JJTXBi4-u8YlygIIewqe3TE1MJ0PX6BkgyX4wdKhfFAZ1S0Fa2Sz0BK9XS0_NN6f9B7ee2Ho9tT7ZR4Du-PrcFCWo_xf-8iLlFR18MA3rS_CXmJcqNO5jz4OiqBg"
   }
 }
