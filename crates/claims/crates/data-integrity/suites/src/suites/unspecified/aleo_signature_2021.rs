@@ -120,8 +120,7 @@ impl VerificationAlgorithm<AleoSignature2021> for AleoSignatureAlgorithm {
         prepared_claims: [u8; 64],
         proof: ProofRef<AleoSignature2021>,
     ) -> Result<ProofValidity, ProofValidationError> {
-        let (_, signature_bytes) = multibase::decode(&proof.signature.proof_value)
-            .map_err(|_| ProofValidationError::InvalidSignature)?;
+        let (_, signature_bytes) = proof.signature.decode()?;
 
         let account_id = method.blockchain_account_id();
 

@@ -180,7 +180,14 @@ pub struct PublicKey {
 }
 
 impl PublicKey {
+    /// Decodes a base58btc Ed25519 public key.
+    ///
+    /// Input longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes fails with
+    /// [`multibase::Error::InvalidBaseString`] before decoding.
     pub fn decode(encoded: String) -> Result<Self, InvalidPublicKey> {
+        if encoded.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+            return Err(multibase::Error::InvalidBaseString.into());
+        }
         let pk_bytes = multibase::Base::Base58Btc.decode(&encoded)?;
         let decoded = ed25519_dalek::VerifyingKey::try_from(pk_bytes.as_slice())?;
         Ok(Self { encoded, decoded })
@@ -291,4 +298,31 @@ pub enum InvalidPublicKey {
 
     #[error(transparent)]
     Ed25519(#[from] ed25519_dalek::SignatureError),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_public_key_length_limit() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[1; 32]).verifying_key();
+        let encoded = multibase::Base::Base58Btc.encode(key.as_bytes());
+        assert_eq!(encoded.parse::<PublicKey>().unwrap().decoded(), &key);
+
+        // At the limit, the input is decoded (and refused as an Ed25519 key).
+        let at_limit = "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN);
+        assert!(matches!(
+            at_limit.parse::<PublicKey>(),
+            Err(InvalidPublicKey::Ed25519(_))
+        ));
+
+        let long = "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN + 1);
+        assert!(matches!(
+            long.parse::<PublicKey>(),
+            Err(InvalidPublicKey::Multibase(
+                multibase::Error::InvalidBaseString
+            ))
+        ));
+    }
 }

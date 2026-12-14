@@ -334,6 +334,10 @@ impl VerificationMethodType {
 }
 
 fn decode_public_key(public_key: &str) -> Result<Vec<u8>, UpdateError> {
+    // Base58 decoding takes quadratic time: refuse long input before decoding.
+    if public_key.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+        return Err(UpdateError::InvalidPublicKeyEncoding(public_key.to_owned()));
+    }
     Ok(bs58::decode(public_key)
         .with_check(None)
         .into_vec()
@@ -645,6 +649,30 @@ mod tests {
                                     }
                                 }
                             ]}"#;
+
+    #[test]
+    fn decode_public_key_length_limit() {
+        let pk =
+            decode_public_key("edpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn").unwrap();
+        assert_eq!(pk.len(), 32);
+
+        // At the limit: a valid base58check string of exactly 4096 characters decodes. Built by
+        // decoding a run of a mid-alphabet digit and replacing its last 4 bytes with the checksum,
+        // which changes only the last few digits.
+        let mut bytes = bs58::decode("V".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN))
+            .into_vec()
+            .unwrap();
+        bytes.truncate(bytes.len() - 4);
+        let at_limit = bs58::encode(bytes).with_check().into_string();
+        assert_eq!(at_limit.len(), ssi_crypto::MAX_BASE58_INPUT_LEN);
+        decode_public_key(&at_limit).unwrap();
+
+        let long = "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN + 1);
+        assert!(matches!(
+            decode_public_key(&long),
+            Err(UpdateError::InvalidPublicKeyEncoding(_))
+        ));
+    }
 
     #[tokio::test]
     async fn test_json_patch_tz1() {

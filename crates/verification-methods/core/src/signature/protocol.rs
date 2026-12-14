@@ -88,7 +88,14 @@ impl Base58BtcMultibase {
         multibase::encode(multibase::Base::Base58Btc, signature).into_bytes()
     }
 
+    /// Decodes a multibase `Base58Btc` signature.
+    ///
+    /// Fails with [`InvalidProtocolSignature`] if the input uses another base, is not valid, or
+    /// is longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes (refused before decoding).
     pub fn decode_signature(encoded_signature: &[u8]) -> Result<Vec<u8>, InvalidProtocolSignature> {
+        if encoded_signature.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+            return Err(InvalidProtocolSignature);
+        }
         let encoded_signature =
             std::str::from_utf8(encoded_signature).map_err(|_| InvalidProtocolSignature)?;
         let (base, signature) =
@@ -132,7 +139,14 @@ impl Base58Btc {
         bs58::encode(signature).into_vec()
     }
 
+    /// Decodes a base58 (bitcoin alphabet) signature.
+    ///
+    /// Fails with [`InvalidProtocolSignature`] if the input is not valid base58 or is longer
+    /// than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes (refused before decoding).
     pub fn decode_signature(encoded_signature: &[u8]) -> Result<Vec<u8>, InvalidProtocolSignature> {
+        if encoded_signature.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+            return Err(InvalidProtocolSignature);
+        }
         bs58::decode(encoded_signature)
             .into_vec()
             .map_err(|_| InvalidProtocolSignature)
@@ -222,5 +236,33 @@ impl<A> SignatureProtocol<A> for EthereumWallet {
         encoded_signature: &'s [u8],
     ) -> Result<Cow<'s, [u8]>, InvalidProtocolSignature> {
         Self::decode_signature(encoded_signature).map(Cow::Owned)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base58_signature_length_limit() {
+        let signature = [0xab; 64];
+        let encoded = Base58BtcMultibase::encode_signature(&signature);
+        assert_eq!(
+            Base58BtcMultibase::decode_signature(&encoded).unwrap(),
+            signature
+        );
+        let encoded = Base58Btc::encode_signature(&signature);
+        assert_eq!(Base58Btc::decode_signature(&encoded).unwrap(), signature);
+
+        // At the limit: still decoded.
+        let at_limit = "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN);
+        assert!(Base58Btc::decode_signature(at_limit.as_bytes()).is_ok());
+        let at_limit = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 1));
+        assert!(Base58BtcMultibase::decode_signature(at_limit.as_bytes()).is_ok());
+
+        let long = "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN + 1);
+        assert!(Base58Btc::decode_signature(long.as_bytes()).is_err());
+        let long = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
+        assert!(Base58BtcMultibase::decode_signature(long.as_bytes()).is_err());
     }
 }
