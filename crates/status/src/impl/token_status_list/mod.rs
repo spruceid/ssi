@@ -14,7 +14,7 @@ use serde::Serialize;
 use ssi_claims_core::{DateTimeProvider, ResolverProvider};
 use std::{
     io::{self, Read, Write},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 pub mod cbor;
@@ -243,11 +243,24 @@ impl<'de> serde::Deserialize<'de> for StatusSize {
 pub struct StatusList {
     bit_string: BitString,
     ttl: Option<u64>,
+    expires_at: Option<SystemTime>,
 }
 
 impl StatusList {
     pub fn new(bit_string: BitString, ttl: Option<u64>) -> Self {
-        Self { bit_string, ttl }
+        Self {
+            bit_string,
+            ttl,
+            expires_at: None,
+        }
+    }
+
+    /// Sets the instant after which the list is no longer valid (the `exp`
+    /// claim of the token it came from).
+    ///
+    /// See [`StatusMap::expires_at`].
+    pub fn with_expires_at(self, expires_at: Option<SystemTime>) -> Self {
+        Self { expires_at, ..self }
     }
 
     pub fn iter(&'_ self) -> BitStringIter<'_> {
@@ -262,6 +275,10 @@ impl StatusMap for StatusList {
 
     fn time_to_live(&self) -> Option<Duration> {
         self.ttl.map(Duration::from_secs)
+    }
+
+    fn expires_at(&self) -> Option<SystemTime> {
+        self.expires_at
     }
 
     fn get_by_key(

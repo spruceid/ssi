@@ -2,7 +2,7 @@ use crate::EncodedStatusMap;
 use std::{borrow::Borrow, ops::Deref, sync::Arc};
 
 mod cache;
-pub use cache::Cached;
+pub use cache::{CacheLimits, Cached};
 
 mod http;
 pub use http::HttpClient;

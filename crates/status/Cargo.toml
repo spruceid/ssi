@@ -31,6 +31,7 @@ log.workspace = true
 reqwest = { workspace = true, features = ["rustls"] }
 parking_lot = "0.12.1"
 flate2 = "1.0.28"
+chrono.workspace = true
 
 [dev-dependencies]
 ssi-jws = { workspace = true, features = ["secp256r1"] }
