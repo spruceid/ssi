@@ -20,6 +20,7 @@ bbs = ["ssi-jwk/bbs"]
 
 [dependencies]
 ssi-dids-core.workspace = true
+ssi-crypto.workspace = true
 ssi-jwk = { workspace = true, features = ["ed25519"] }
 ssi-multicodec.workspace = true
 ssi-json-ld.workspace = true

@@ -610,14 +610,49 @@ impl RSAParams {
         }
     }
 
-    /// Validate key size is at least 2048 bits, per [RFC 7518 section 3.3](https://www.rfc-editor.org/rfc/rfc7518#section-3.3).
+    /// Minimum RSA modulus size, in bits, accepted by [`Self::validate_key_size`], per
+    /// [RFC 7518 section 3.3](https://www.rfc-editor.org/rfc/rfc7518#section-3.3).
+    ///
+    /// The check compares the length of the modulus as encoded (leading zero bytes included)
+    /// with `MIN_MODULUS_BITS / 8` bytes.
+    pub const MIN_MODULUS_BITS: usize = 2048;
+
+    /// Maximum RSA modulus size, in bits.
+    ///
+    /// The cost of an RSA operation grows with the square of the modulus size, so larger keys
+    /// are refused before any arithmetic. Leading zero bytes of the encoded modulus are not
+    /// counted. This is the same limit `ring` applies when verifying RSA signatures.
+    pub const MAX_MODULUS_BITS: usize = 8192;
+
+    /// Validate the modulus size: at least [`Self::MIN_MODULUS_BITS`] bits, per
+    /// [RFC 7518 section 3.3](https://www.rfc-editor.org/rfc/rfc7518#section-3.3), and at most
+    /// [`Self::MAX_MODULUS_BITS`] bits.
+    ///
+    /// # Errors
+    ///
+    /// - [`Error::MissingModulus`] if the modulus is absent.
+    /// - [`Error::InvalidKeyLength`] with the encoded modulus length in bytes if the modulus is
+    ///   too short or too long.
     pub fn validate_key_size(&self) -> Result<(), Error> {
         let n = &self.modulus.as_ref().ok_or(Error::MissingModulus)?.0;
-        if n.len() < 256 {
+        if n.len() < Self::MIN_MODULUS_BITS / 8 {
             return Err(Error::InvalidKeyLength(n.len()));
         }
-        Ok(())
+        check_max_modulus_size(n)
     }
+}
+
+/// Refuses an RSA modulus (big-endian bytes) longer than [`RSAParams::MAX_MODULUS_BITS`] bits,
+/// not counting leading zero bits. The error carries the encoded length in bytes.
+fn check_max_modulus_size(n: &[u8]) -> Result<(), Error> {
+    let bits = match n.iter().position(|&b| b != 0) {
+        Some(i) => (n.len() - i) * 8 - n[i].leading_zeros() as usize,
+        None => 0,
+    };
+    if bits > RSAParams::MAX_MODULUS_BITS {
+        return Err(Error::InvalidKeyLength(n.len()));
+    }
+    Ok(())
 }
 
 impl ToASN1 for RSAParams {
@@ -726,16 +761,23 @@ impl From<&Base64urlUInt> for rsa::BigUint {
     }
 }
 
+/// Fails with [`Error::InvalidKeyLength`] if the modulus is longer than
+/// [`RSAParams::MAX_MODULUS_BITS`] bits. The minimum size is not checked here; use
+/// [`RSAParams::validate_key_size`] for that.
 #[cfg(feature = "rsa")]
 impl TryFrom<&RSAParams> for rsa::RsaPublicKey {
     type Error = Error;
     fn try_from(params: &RSAParams) -> Result<Self, Self::Error> {
         let n = params.modulus.as_ref().ok_or(Error::MissingModulus)?;
         let e = params.exponent.as_ref().ok_or(Error::MissingExponent)?;
+        check_max_modulus_size(&n.0)?;
         Ok(Self::new(n.into(), e.into())?)
     }
 }
 
+/// Fails with [`Error::InvalidKeyLength`] if the modulus is longer than
+/// [`RSAParams::MAX_MODULUS_BITS`] bits. The minimum size is not checked here; use
+/// [`RSAParams::validate_key_size`] for that.
 #[cfg(feature = "rsa")]
 impl TryFrom<&RSAParams> for rsa::RsaPrivateKey {
     type Error = Error;
@@ -743,6 +785,7 @@ impl TryFrom<&RSAParams> for rsa::RsaPrivateKey {
     fn try_from(params: &RSAParams) -> Result<Self, Self::Error> {
         let n = params.modulus.as_ref().ok_or(Error::MissingModulus)?;
         let e = params.exponent.as_ref().ok_or(Error::MissingExponent)?;
+        check_max_modulus_size(&n.0)?;
         let d = params
             .private_exponent
             .as_ref()
@@ -763,10 +806,14 @@ impl TryFrom<&RSAParams> for rsa::RsaPrivateKey {
     }
 }
 
+/// Fails with [`Error::InvalidKeyLength`] if the modulus is longer than
+/// [`RSAParams::MAX_MODULUS_BITS`] bits. The minimum size is not checked here; use
+/// [`RSAParams::validate_key_size`] for that.
 #[cfg(feature = "ring")]
 impl<'a> TryFrom<&'a RSAParams> for ring::signature::RsaPublicKeyComponents<&'a [u8]> {
     type Error = Error;
     fn try_from(params: &'a RSAParams) -> Result<Self, Self::Error> {
+        check_max_modulus_size(&params.modulus.as_ref().ok_or(Error::MissingModulus)?.0)?;
         fn trim_bytes(bytes: &[u8]) -> &[u8] {
             const ZERO: [u8; 1] = [0];
             // Remove leading zeros
@@ -1091,8 +1138,87 @@ pub enum RsaX509PubParseError {
     RSAParamsFromPublicKey(#[from] RSAParamsFromPublicKeyError),
 }
 
+/// Maximum length, in bytes, of a DER-encoded RSA public key accepted by [`rsa_x509_pub_parse`].
+///
+/// An 8192-bit key (see [`RSAParams::MAX_MODULUS_BITS`]) takes about 1,050 bytes.
+const MAX_RSA_PUBLIC_KEY_DER_LEN: usize = 2048;
+
+/// Reads a DER definite length at the start of `input`.
+///
+/// Returns the length and the number of bytes its encoding takes, or `None` for an
+/// indefinite length, a truncated encoding, or a length that does not fit in `usize`.
+fn read_der_length(input: &[u8]) -> Option<(usize, usize)> {
+    let first = *input.first()?;
+    if first & 0x80 == 0 {
+        return Some((first as usize, 1));
+    }
+    let count = (first & 0x7f) as usize;
+    if count == 0 {
+        // Indefinite length, not allowed in DER.
+        return None;
+    }
+    let mut len: usize = 0;
+    for &b in input.get(1..1 + count)? {
+        len = len.checked_mul(256)?.checked_add(b as usize)?;
+    }
+    Some((len, 1 + count))
+}
+
+/// Checks, without recursion, that `der` has the shape of a PKCS #1 `RSAPublicKey`: one
+/// SEQUENCE covering the whole input whose direct children are all primitive values.
+///
+/// An `RSAPublicKey` contains no nested SEQUENCE ([RFC 8017 appendix A.1.1]). This check runs
+/// before `simple_asn1::der_decode`, so the decoder only gets flat input; it then checks that
+/// the children are two INTEGERs.
+///
+/// [RFC 8017 appendix A.1.1]: https://www.rfc-editor.org/rfc/rfc8017#appendix-A.1.1
+fn check_rsa_public_key_der_shape(der: &[u8]) -> Result<(), RSAPublicKeyFromASN1Error> {
+    use simple_asn1::ASN1DecodeErr;
+    const SEQUENCE: u8 = 0x30;
+    const CONSTRUCTED: u8 = 0x20;
+    const HIGH_TAG_NUMBER: u8 = 0x1f;
+
+    if der.len() > MAX_RSA_PUBLIC_KEY_DER_LEN {
+        return Err(ASN1DecodeErr::LengthTooLarge(der.len()).into());
+    }
+
+    let (&tag, rest) = der
+        .split_first()
+        .ok_or(RSAPublicKeyFromASN1Error::ExpectedSingleSequence)?;
+    if tag != SEQUENCE {
+        return Err(RSAPublicKeyFromASN1Error::ExpectedSingleSequence);
+    }
+    let (len, len_size) =
+        read_der_length(rest).ok_or(RSAPublicKeyFromASN1Error::ExpectedSingleSequence)?;
+    let mut body = &rest[len_size..];
+    if body.len() != len {
+        return Err(RSAPublicKeyFromASN1Error::ExpectedSingleSequence);
+    }
+
+    while let Some((&tag, rest)) = body.split_first() {
+        if tag & CONSTRUCTED != 0 || tag & HIGH_TAG_NUMBER == HIGH_TAG_NUMBER {
+            return Err(RSAPublicKeyFromASN1Error::ExpectedTwoIntegers);
+        }
+        let (len, len_size) =
+            read_der_length(rest).ok_or(RSAPublicKeyFromASN1Error::ExpectedTwoIntegers)?;
+        body = len_size
+            .checked_add(len)
+            .and_then(|end| rest.get(end..))
+            .ok_or(RSAPublicKeyFromASN1Error::ExpectedTwoIntegers)?;
+    }
+
+    Ok(())
+}
+
 /// Parse a "RSA public key (X.509 encoded)" (multicodec) into a JWK.
+///
+/// The input must be a DER-encoded PKCS #1 `RSAPublicKey` (a SEQUENCE of two INTEGERs) of at
+/// most 2048 bytes. Longer input fails with [`simple_asn1::ASN1DecodeErr::LengthTooLarge`];
+/// input that is not a single SEQUENCE of primitive values fails with
+/// [`RSAPublicKeyFromASN1Error::ExpectedSingleSequence`] or
+/// [`RSAPublicKeyFromASN1Error::ExpectedTwoIntegers`].
 pub fn rsa_x509_pub_parse(pk_bytes: &[u8]) -> Result<JWK, RsaX509PubParseError> {
+    check_rsa_public_key_der_shape(pk_bytes)?;
     let rsa_pk: RSAPublicKey = simple_asn1::der_decode(pk_bytes)?;
     let rsa_params = RSAParams::try_from(&rsa_pk)?;
     Ok(JWK::from(Params::RSA(rsa_params)))
@@ -1424,5 +1550,224 @@ mod tests {
         .unwrap();
         let thumbprint = key.thumbprint().unwrap();
         assert_eq!(thumbprint, "kcfv_I8tB4KY_ljAlRa1ip-y7jzbPdH0sUlCGb-1Jx8");
+    }
+
+    /// RSA public key parameters with an all-ones modulus of `bits` bits and e = 65537.
+    fn rsa_params_with_modulus_bits(bits: usize) -> RSAParams {
+        let mut n = vec![0xff; bits.div_ceil(8)];
+        n[0] = 0xff >> ((8 - bits % 8) % 8);
+        RSAParams::new_public(&[1, 0, 1], &n)
+    }
+
+    #[test]
+    fn rsa_validate_key_size_bounds() {
+        rsa_params_with_modulus_bits(2048)
+            .validate_key_size()
+            .unwrap();
+        rsa_params_with_modulus_bits(RSAParams::MAX_MODULUS_BITS)
+            .validate_key_size()
+            .unwrap();
+
+        // Leading zero bytes do not count towards the maximum.
+        let mut padded = vec![0; 4];
+        padded.extend(vec![0xff; RSAParams::MAX_MODULUS_BITS / 8]);
+        RSAParams::new_public(&[1, 0, 1], &padded)
+            .validate_key_size()
+            .unwrap();
+
+        for bits in [8193, 16384, 524288] {
+            let params = rsa_params_with_modulus_bits(bits);
+            assert!(
+                matches!(params.validate_key_size(), Err(Error::InvalidKeyLength(len)) if len == bits.div_ceil(8)),
+                "{bits}-bit modulus accepted"
+            );
+        }
+
+        // Below the 2048-bit minimum.
+        let short = RSAParams::new_public(&[1, 0, 1], &[0xff; 255]);
+        assert!(matches!(
+            short.validate_key_size(),
+            Err(Error::InvalidKeyLength(255))
+        ));
+
+        let key: JWK = serde_json::from_str(RSA_JSON).unwrap();
+        match &key.params {
+            Params::RSA(params) => params.validate_key_size().unwrap(),
+            _ => panic!("expected an RSA key"),
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_public_key_conversion_refuses_large_modulus() {
+        rsa::RsaPublicKey::try_from(&rsa_params_with_modulus_bits(RSAParams::MAX_MODULUS_BITS))
+            .unwrap();
+        for bits in [8193, 524288] {
+            assert!(matches!(
+                rsa::RsaPublicKey::try_from(&rsa_params_with_modulus_bits(bits)),
+                Err(Error::InvalidKeyLength(_))
+            ));
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_private_key_conversion_refuses_large_modulus() {
+        let key: JWK = serde_json::from_str(RSA_JSON).unwrap();
+        let Params::RSA(ref params) = key.params else {
+            panic!("expected RSA params")
+        };
+        rsa::RsaPrivateKey::try_from(params).unwrap();
+
+        let mut params = rsa_params_with_modulus_bits(RSAParams::MAX_MODULUS_BITS + 1);
+        params.private_exponent = Some(Base64urlUInt(vec![0xff; 1025]));
+        params.first_prime_factor = Some(Base64urlUInt(vec![0xff; 513]));
+        params.second_prime_factor = Some(Base64urlUInt(vec![0xff; 513]));
+        assert!(matches!(
+            rsa::RsaPrivateKey::try_from(&params),
+            Err(Error::InvalidKeyLength(_))
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "ring")]
+    fn ring_public_key_conversion_refuses_large_modulus() {
+        use ring::signature::RsaPublicKeyComponents;
+        let params = rsa_params_with_modulus_bits(RSAParams::MAX_MODULUS_BITS);
+        RsaPublicKeyComponents::<&[u8]>::try_from(&params).unwrap();
+        let params = rsa_params_with_modulus_bits(8193);
+        assert!(matches!(
+            RsaPublicKeyComponents::<&[u8]>::try_from(&params),
+            Err(Error::InvalidKeyLength(_))
+        ));
+    }
+
+    /// DER encoding of `depth` nested SEQUENCEs around `INTEGER 1`, built without recursion.
+    fn nested_sequences(depth: usize) -> Vec<u8> {
+        fn header(tag: u8, len: usize) -> Vec<u8> {
+            if len < 0x80 {
+                return vec![tag, len as u8];
+            }
+            let bytes = len.to_be_bytes();
+            let skip = bytes.iter().take_while(|&&b| b == 0).count();
+            let mut out = vec![tag, 0x80 | (bytes.len() - skip) as u8];
+            out.extend_from_slice(&bytes[skip..]);
+            out
+        }
+        let inner = [0x02, 0x01, 0x01];
+        let mut len = inner.len();
+        let mut headers = Vec::with_capacity(depth);
+        for _ in 0..depth {
+            let h = header(0x30, len);
+            len += h.len();
+            headers.push(h);
+        }
+        let mut out = Vec::with_capacity(len);
+        for h in headers.iter().rev() {
+            out.extend_from_slice(h);
+        }
+        out.extend_from_slice(&inner);
+        out
+    }
+
+    /// Runs `f` on a thread with a 256 KiB stack, to show it does not recurse per nesting level.
+    fn on_small_stack<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap()
+    }
+
+    #[test]
+    fn rsa_x509_pub_parse_accepts_valid_keys() {
+        let jwk = rsa_x509_pub_parse(RSA_PK_DER).unwrap();
+        let key: JWK = serde_json::from_str(RSA_JSON).unwrap();
+        assert_eq!(jwk.params, key.to_public().params);
+
+        let params = rsa_params_with_modulus_bits(RSAParams::MAX_MODULUS_BITS);
+        let der = simple_asn1::der_encode(&params).unwrap();
+        let jwk = rsa_x509_pub_parse(&der).unwrap();
+        assert_eq!(jwk.params, Params::RSA(params));
+    }
+
+    #[test]
+    fn rsa_x509_pub_parse_refuses_long_input() {
+        let mut der = vec![0x30, 0x82, 0x0b, 0xb4];
+        der.resize(3000, 0x00);
+        assert!(matches!(
+            rsa_x509_pub_parse(&der),
+            Err(RsaX509PubParseError::RSAPublicKeyFromASN1(
+                RSAPublicKeyFromASN1Error::ASN1Decode(simple_asn1::ASN1DecodeErr::LengthTooLarge(
+                    3000
+                ))
+            ))
+        ));
+    }
+
+    #[test]
+    fn rsa_x509_pub_parse_refuses_nesting_on_small_stack() {
+        on_small_stack(|| {
+            for depth in [3, 500, 20000] {
+                let der = nested_sequences(depth);
+                assert!(
+                    matches!(
+                        rsa_x509_pub_parse(&der),
+                        Err(RsaX509PubParseError::RSAPublicKeyFromASN1(
+                            RSAPublicKeyFromASN1Error::ExpectedTwoIntegers
+                                | RSAPublicKeyFromASN1Error::ASN1Decode(
+                                    simple_asn1::ASN1DecodeErr::LengthTooLarge(_)
+                                )
+                        ))
+                    ),
+                    "nesting depth {depth} not refused"
+                );
+            }
+            // Within the size limit, the shape check itself refuses the nesting.
+            let der = nested_sequences(500);
+            assert!(der.len() <= 2048);
+            assert!(matches!(
+                rsa_x509_pub_parse(&der),
+                Err(RsaX509PubParseError::RSAPublicKeyFromASN1(
+                    RSAPublicKeyFromASN1Error::ExpectedTwoIntegers
+                ))
+            ));
+        });
+    }
+
+    #[test]
+    fn rsa_x509_pub_parse_refuses_malformed_headers() {
+        const CASES: &[&[u8]] = &[
+            &[],
+            &[0x30],
+            &[0x02, 0x01, 0x01],
+            &[0x31, 0x00],
+            &[0x30, 0x80, 0x02, 0x01, 0x01, 0x00, 0x00],
+            &[0x30, 0x81],
+            &[0x30, 0x82, 0x01],
+            &[
+                0x30, 0x89, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+            ],
+            &[0x30, 0x88, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+            &[0x30, 0x84, 0xff, 0xff, 0xff, 0xff],
+            &[0x30, 0x03, 0x02, 0x05, 0x01],
+            &[0x30, 0x03, 0x02, 0x88, 0xff],
+            &[0x30, 0x04, 0x02, 0x80, 0x00, 0x00],
+            &[0x30, 0x02, 0x1f, 0x00],
+            &[0x30, 0x02, 0x02, 0x01, 0x01],
+            &[0x30, 0x00, 0x00],
+        ];
+        on_small_stack(|| {
+            for der in CASES {
+                assert!(rsa_x509_pub_parse(der).is_err(), "{der:02x?} accepted");
+            }
+            for end in 0..RSA_PK_DER.len() {
+                assert!(rsa_x509_pub_parse(&RSA_PK_DER[..end]).is_err());
+            }
+            let mut trailing = RSA_PK_DER.to_vec();
+            trailing.push(0);
+            assert!(rsa_x509_pub_parse(&trailing).is_err());
+        });
     }
 }

@@ -258,6 +258,13 @@ async fn resolve_eip155(
 }
 
 async fn resolve_solana(did: &DID, account_address: &str, reference: &str) -> ResolutionResult {
+    // The base58 length limit applies to the legacy `did:pkh:sol:` form as well as to CAIP-10
+    // account addresses.
+    if account_address.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+        return Err(Error::InvalidMethodSpecificId(
+            did.method_specific_id().to_owned(),
+        ));
+    }
     let public_key_bytes = match bs58::decode(&account_address).into_vec() {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -832,6 +839,18 @@ mod tests {
 
         test_resolve_error(did!("did:pkh:tz:foo"), ErrorKind::InvalidMethodSpecificId).await;
         test_resolve_error(did!("did:pkh:eth:bar"), ErrorKind::InvalidMethodSpecificId).await;
+    }
+
+    #[tokio::test]
+    async fn resolve_legacy_solana_refuses_long_address() {
+        let id = format!("sol:{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN + 1));
+        let result = DIDPKH
+            .resolve_method_representation(&id, Default::default())
+            .await;
+        assert_eq!(
+            result.err().unwrap().kind(),
+            ErrorKind::InvalidMethodSpecificId
+        );
     }
 
     #[cfg(all(feature = "eip", feature = "tezos"))]

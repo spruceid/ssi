@@ -50,6 +50,12 @@ impl DIDMethodResolver for DIDKey {
         id: &'a str,
         options: resolution::Options,
     ) -> Result<resolution::Output<Vec<u8>>, Error> {
+        // did:key identifiers are base58btc, whose decoding (and the re-encoding for
+        // Multikey) takes quadratic time: refuse long ones before decoding.
+        if id.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+            return Err(Error::InvalidMethodSpecificId(id.to_owned()));
+        }
+
         let did = DIDBuf::from_string(format!("did:key:{id}")).unwrap();
 
         let (_base, data) =
@@ -561,6 +567,53 @@ mod tests {
 
         let did1 = DIDKey::generate(&key).unwrap();
         assert_eq!(did1, did);
+    }
+
+    #[async_std::test]
+    async fn from_did_key_rsa_8192() {
+        let n = vec![0xff; ssi_jwk::RSAParams::MAX_MODULUS_BITS / 8];
+        let key = JWK::from(ssi_jwk::Params::RSA(ssi_jwk::RSAParams::new_public(
+            &[1, 0, 1],
+            &n,
+        )));
+        let did = DIDKey::generate(&key).unwrap();
+        let id = did.as_str().strip_prefix("did:key:").unwrap();
+        assert!(id.len() <= ssi_crypto::MAX_BASE58_INPUT_LEN);
+
+        let output = DIDKey
+            .resolve_method_representation(
+                id,
+                Options {
+                    accept: None,
+                    parameters: Parameters {
+                        public_key_format: Some("JsonWebKey2020".to_string()),
+                        ..Default::default()
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        let doc: serde_json::Value = serde_json::from_slice(&output.document).unwrap();
+        let resolved: JWK =
+            serde_json::from_value(doc["verificationMethod"][0]["publicKeyJwk"].clone()).unwrap();
+        assert_eq!(resolved, key);
+    }
+
+    #[async_std::test]
+    async fn refuses_long_method_specific_id() {
+        // At the limit: resolves (as a Multikey with codec 0 and zero bytes).
+        let id = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 1));
+        DIDKey
+            .resolve_method_representation(&id, Options::default())
+            .await
+            .unwrap();
+
+        let id = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
+        assert_eq!(id.len(), ssi_crypto::MAX_BASE58_INPUT_LEN + 1);
+        let result = DIDKey
+            .resolve_method_representation(&id, Options::default())
+            .await;
+        assert!(matches!(result, Err(Error::InvalidMethodSpecificId(_))));
     }
 
     #[async_std::test]

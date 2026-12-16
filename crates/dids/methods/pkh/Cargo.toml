@@ -20,6 +20,7 @@ solana = []
 
 [dependencies]
 ssi-caips.workspace = true
+ssi-crypto.workspace = true
 ssi-dids-core.workspace = true
 ssi-jwk.workspace = true
 iref.workspace = true
