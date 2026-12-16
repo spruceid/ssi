@@ -8,7 +8,11 @@
 use core::fmt;
 use iref::UriBuf;
 use serde::{Deserialize, Serialize};
-use std::{hash::Hash, str::FromStr, time::Duration};
+use std::{
+    hash::Hash,
+    str::FromStr,
+    time::{Duration, SystemTime},
+};
 
 use crate::{Overflow, StatusMap, StatusSizeError};
 
@@ -625,6 +629,7 @@ impl OverflowingSignedShift for u8 {
 pub struct StatusList {
     bit_string: BitString,
     ttl: TimeToLive,
+    expires_at: Option<SystemTime>,
 }
 
 impl StatusList {
@@ -632,6 +637,7 @@ impl StatusList {
         Self {
             bit_string: BitString::new(),
             ttl,
+            expires_at: None,
         }
     }
 
@@ -639,7 +645,16 @@ impl StatusList {
         Self {
             bit_string: BitString::from_bytes(bytes.into()),
             ttl,
+            expires_at: None,
         }
+    }
+
+    /// Sets the instant after which the list is no longer valid (the
+    /// `validUntil` of the credential it came from).
+    ///
+    /// See [`StatusMap::expires_at`].
+    pub fn with_expires_at(self, expires_at: Option<SystemTime>) -> Self {
+        Self { expires_at, ..self }
     }
 
     pub fn get(&self, status_size: StatusSize, index: usize) -> Option<u8> {
@@ -723,6 +738,7 @@ impl SizedStatusList {
         StatusList {
             bit_string: self.bit_string.into_unsized(),
             ttl: self.ttl,
+            expires_at: None,
         }
     }
 }
@@ -752,6 +768,10 @@ impl StatusMap for StatusList {
 
     fn time_to_live(&self) -> Option<Duration> {
         Some(self.ttl.into())
+    }
+
+    fn expires_at(&self) -> Option<SystemTime> {
+        self.expires_at
     }
 
     fn get_by_key(

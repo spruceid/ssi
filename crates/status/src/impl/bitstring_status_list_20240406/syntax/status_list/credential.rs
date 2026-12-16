@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap, hash::Hash, io};
+use std::{borrow::Cow, collections::HashMap, hash::Hash, io, time::SystemTime};
 
 use iref::UriBuf;
 use rdf_types::{Interpretation, Vocabulary, VocabularyMut};
@@ -80,8 +80,18 @@ impl BitstringStatusListCredential {
         }
     }
 
+    /// Decodes the status list.
+    ///
+    /// The returned list expires at the credential's `validUntil`, if any
+    /// (see [`StatusMap::expires_at`](crate::StatusMap::expires_at)).
     pub fn decode_status_list(&self) -> Result<StatusList, DecodeError> {
-        self.credential_subject.decode()
+        let expires_at = self
+            .valid_until
+            .map(|t| SystemTime::from(chrono::DateTime::<chrono::Utc>::from(t)));
+        Ok(self
+            .credential_subject
+            .decode()?
+            .with_expires_at(expires_at))
     }
 }
 
@@ -240,5 +250,46 @@ where
             }
             other => Err(FromBytesError::UnexpectedMediaType(other.to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, SystemTime};
+
+    use super::BitstringStatusListCredential;
+    use crate::StatusMap;
+
+    fn credential(valid_until: Option<&str>) -> BitstringStatusListCredential {
+        let mut value = serde_json::json!({
+            "@context": ["https://www.w3.org/ns/credentials/v2"],
+            "type": ["VerifiableCredential", "BitstringStatusListCredential"],
+            "credentialSubject": {
+                "type": "BitstringStatusList",
+                "statusPurpose": "revocation",
+                "encodedList": "uH4sIAAAAAAAAA-3BMQEAAADCoPVPbQwfoAAAAAAAAAAAAAAAAAAAAIC3AYbSVKsAQAAA"
+            }
+        });
+        if let Some(valid_until) = valid_until {
+            value["validUntil"] = valid_until.into();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn decoded_list_expires_at_valid_until() {
+        let list = credential(Some("2030-01-01T00:00:00Z"))
+            .decode_status_list()
+            .unwrap();
+        assert_eq!(
+            list.expires_at(),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1_893_456_000))
+        );
+    }
+
+    #[test]
+    fn decoded_list_without_valid_until_has_no_expiry() {
+        let list = credential(None).decode_status_list().unwrap();
+        assert_eq!(list.expires_at(), None);
     }
 }
