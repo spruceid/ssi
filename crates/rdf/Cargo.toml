@@ -13,9 +13,10 @@ rdf-types.workspace = true
 ssi-crypto.workspace = true
 linked-data.workspace = true
 indexmap.workspace = true
-combination = "0.1"
+thiserror.workspace = true
 
 [dev-dependencies]
+combination = "0.1"
 locspan.workspace = true
 nquads-syntax.workspace = true
 difference = "2.0"
