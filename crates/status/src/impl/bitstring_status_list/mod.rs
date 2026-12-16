@@ -72,20 +72,28 @@ impl StatusSize {
         *self == Self::DEFAULT
     }
 
-    fn offset_of(&self, index: usize) -> Offset {
-        let bit_offset = self.0 as usize * index;
-        Offset {
+    /// Returns the position of the first bit of the status at `index`.
+    ///
+    /// Returns `None` if the bit position does not fit in a `usize`.
+    fn offset_of(&self, index: usize) -> Option<Offset> {
+        let bit_offset = (self.0 as usize).checked_mul(index)?;
+        Some(Offset {
             byte: bit_offset / 8,
             bit: bit_offset % 8,
-        }
+        })
     }
 
-    fn last_of(&self, index: usize) -> Offset {
-        let bit_offset = self.0 as usize * index + self.0 as usize - 1;
-        Offset {
+    /// Returns the position of the last bit of the status at `index`.
+    ///
+    /// Returns `None` if the bit position does not fit in a `usize`.
+    fn last_of(&self, index: usize) -> Option<Offset> {
+        let bit_offset = (self.0 as usize)
+            .checked_mul(index)?
+            .checked_add(self.0 as usize - 1)?;
+        Some(Offset {
             byte: bit_offset / 8,
             bit: bit_offset % 8,
-        }
+        })
     }
 
     fn mask(&self) -> u8 {
@@ -369,7 +377,10 @@ impl SizedBitString {
         }
 
         let index = self.len;
-        let offset = self.status_size.offset_of(index);
+        let offset = self
+            .status_size
+            .offset_of(index)
+            .ok_or(Overflow::Index(index))?;
 
         let (high_shift, low_shift) = offset.left_shift(self.status_size);
 
@@ -491,43 +502,46 @@ impl BitString {
     }
 
     /// Returns the value stored in the list at the given index.
+    ///
+    /// Returns `None` if the status at `index` does not fit in the bit-string.
     pub fn get(&self, status_size: StatusSize, index: usize) -> Option<u8> {
-        if status_size.last_of(index).byte >= self.0.len() {
+        if status_size.last_of(index)?.byte >= self.0.len() {
             return None;
         }
 
-        let offset = status_size.offset_of(index);
+        let offset = status_size.offset_of(index)?;
         let (high_shift, low_shift) = offset.left_shift(status_size);
 
-        Some(self.get_at(status_size, offset.byte, high_shift, low_shift))
+        self.get_at(status_size, offset.byte, high_shift, low_shift)
     }
 
+    /// Reads the status starting at `byte_offset`.
+    ///
+    /// Returns `None` if a byte it needs is out of bounds.
     fn get_at(
         &self,
         status_size: StatusSize,
         byte_offset: usize,
         high_shift: i32,
         low_shift: Option<u32>,
-    ) -> u8 {
+    ) -> Option<u8> {
         let high = self
             .0
-            .get(byte_offset)
-            .unwrap()
+            .get(byte_offset)?
             .overflowing_signed_shr(high_shift)
             .0;
 
         let low = match low_shift {
             Some(low_shift) => {
                 self.0
-                    .get(byte_offset + 1)
-                    .unwrap()
+                    .get(byte_offset.checked_add(1)?)?
                     .overflowing_shr(low_shift)
                     .0
             }
             None => 0,
         };
 
-        (high | low) & status_size.mask()
+        Some((high | low) & status_size.mask())
     }
 
     /// Sets the value at the given index.
@@ -540,7 +554,8 @@ impl BitString {
         index: usize,
         value: u8,
     ) -> Result<u8, Overflow> {
-        if status_size.last_of(index).byte >= self.0.len() {
+        let last = status_size.last_of(index).ok_or(Overflow::Index(index))?;
+        if last.byte >= self.0.len() {
             return Err(Overflow::Index(index));
         }
 
@@ -550,10 +565,12 @@ impl BitString {
             return Err(Overflow::Value(value));
         }
 
-        let offset = status_size.offset_of(index);
+        let offset = status_size.offset_of(index).ok_or(Overflow::Index(index))?;
         let (high_shift, low_shift) = offset.left_shift(status_size);
 
-        let old_value = self.get_at(status_size, offset.byte, high_shift, low_shift);
+        let old_value = self
+            .get_at(status_size, offset.byte, high_shift, low_shift)
+            .ok_or(Overflow::Index(index))?;
 
         self.0[offset.byte] &= !mask.overflowing_signed_shl(high_shift).0; // clear high
         self.0[offset.byte] |= masked_value.overflowing_signed_shl(high_shift).0; // set high
@@ -793,7 +810,7 @@ mod tests {
 
     use crate::Overflow;
 
-    use super::{SizedBitString, StatusSize};
+    use super::{BitString, SizedBitString, StatusSize};
 
     fn random_bit_string(
         rng: &mut StdRng,
@@ -947,6 +964,57 @@ mod tests {
 
         // Too many bits.
         assert_eq!(bitstring.set(14, 2), Err(Overflow::Value(2)));
+    }
+
+    #[test]
+    fn get_rejects_index_whose_bit_offset_overflows() {
+        let bit_string = BitString::from_bytes(vec![0xff; 4]);
+        let status_size: StatusSize = 3u8.try_into().unwrap();
+
+        // `3 * index` is `usize::MAX`, so the last bit of the status is past
+        // `usize::MAX`.
+        let index = usize::MAX / 3;
+        assert_eq!(bit_string.get(status_size, index), None);
+        assert_eq!(bit_string.get(status_size, usize::MAX), None);
+    }
+
+    #[test]
+    fn get_rejects_index_whose_bit_offset_is_past_usize_max() {
+        let bit_string = BitString::from_bytes(vec![0xff; 4]);
+        let status_size: StatusSize = 8u8.try_into().unwrap();
+
+        // `8 * index` is `2^usize::BITS`, one more than `usize::MAX`, so the bit
+        // offset of the status does not fit in a `usize`.
+        let index = 1usize << (usize::BITS - 3);
+        assert_eq!(bit_string.get(status_size, index), None);
+    }
+
+    #[test]
+    fn set_rejects_index_whose_bit_offset_is_past_usize_max() {
+        let mut bit_string = BitString::from_bytes(vec![0x00; 4]);
+        let status_size: StatusSize = 8u8.try_into().unwrap();
+
+        // `8 * index` is `2^usize::BITS`, one more than `usize::MAX`, so the bit
+        // offset of the status does not fit in a `usize`.
+        let index = 1usize << (usize::BITS - 3);
+        assert_eq!(
+            bit_string.set(status_size, index, 0xff),
+            Err(Overflow::Index(index))
+        );
+        assert_eq!(bit_string.into_bytes(), vec![0x00; 4]);
+    }
+
+    #[test]
+    fn set_rejects_index_whose_bit_offset_overflows() {
+        let mut bit_string = BitString::from_bytes(vec![0x00; 4]);
+        let status_size: StatusSize = 3u8.try_into().unwrap();
+
+        let index = usize::MAX / 3;
+        assert_eq!(
+            bit_string.set(status_size, index, 1),
+            Err(Overflow::Index(index))
+        );
+        assert_eq!(bit_string.into_bytes(), vec![0x00; 4]);
     }
 
     #[test]
