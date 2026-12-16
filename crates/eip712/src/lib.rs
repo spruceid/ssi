@@ -6,6 +6,7 @@ mod hashing;
 mod ty;
 mod value;
 
+pub use encode::{MAX_ENCODING_DEPTH, MAX_ENCODING_WORK};
 pub use hashing::TypedDataHashError;
 pub use ty::*;
 pub use value::*;
