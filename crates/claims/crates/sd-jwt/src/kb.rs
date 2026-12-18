@@ -27,9 +27,11 @@ pub struct KbJwtPayload<T = serde_json::Map<String, serde_json::Value>> {
     pub sd_hash: SdHash,
 
     /// Expiration date.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exp: Option<ExpirationTime>,
 
     /// Validity start date.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nbf: Option<NotBefore>,
 
     /// Other claims.
@@ -225,6 +227,50 @@ mod tests {
             .await
             .expect("KB-JWT verification failed")
             .expect("invalid KB-JWT signature");
+    }
+
+    #[test]
+    fn kb_payload_omits_absent_exp_and_nbf() {
+        let payload = KbJwtPayload::new(
+            "https://verifier.example.org".to_owned(),
+            "1234567890".to_owned(),
+            SdAlg::Sha256,
+            SD_JWT_KB,
+        );
+
+        let json = serde_json::to_value(&payload).unwrap();
+        let object = json.as_object().unwrap();
+        assert!(!object.contains_key("exp"), "{json}");
+        assert!(!object.contains_key("nbf"), "{json}");
+
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["aud", "iat", "nonce", "sd_hash"]);
+
+        // An absent `exp`/`nbf` still parses.
+        let parsed: KbJwtPayload = serde_json::from_value(json).unwrap();
+        assert!(parsed.exp.is_none());
+        assert!(parsed.nbf.is_none());
+    }
+
+    #[test]
+    fn kb_payload_keeps_present_exp_and_nbf() {
+        let mut payload = KbJwtPayload::new(
+            "https://verifier.example.org".to_owned(),
+            "1234567890".to_owned(),
+            SdAlg::Sha256,
+            SD_JWT_KB,
+        );
+        payload.exp = Some(ssi_jwt::ExpirationTime("1746881356".parse().unwrap()));
+        payload.nbf = Some(ssi_jwt::NotBefore("1746877756".parse().unwrap()));
+
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["exp"], json!(1746881356), "{json}");
+        assert_eq!(json["nbf"], json!(1746877756), "{json}");
+
+        let parsed: KbJwtPayload = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.exp, payload.exp);
+        assert_eq!(parsed.nbf, payload.nbf);
     }
 
     static JWK: LazyLock<JWK> = LazyLock::new(|| {
