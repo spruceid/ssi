@@ -52,4 +52,5 @@ rustdoc-args = ["--cfg", "docsrs"]
 [package.metadata.cargo-machete]
 # Optional dep pulled in by the `secp256k1` and `bbs` features (and required for
 # wasm targets); it is a transitive enabler, never used directly in code.
-ignored = ["getrandom"]
+# `rand_old` is unused: it is kept for its implicit feature, until the next breaking release.
+ignored = ["getrandom", "rand_old"]
