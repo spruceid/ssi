@@ -5,6 +5,19 @@ pub use codec::*;
 
 include!(concat!(env!("OUT_DIR"), "/table.rs"));
 
+// NOTE: These codecs were typos or were otherwise renamed, but need to be
+// kept for this crate to remain backwards compatible.
+#[doc = "KangarooTwelve is an extendable-output hash function based on Keccak-p"]
+pub const KANGAROOTWELVE: u64 = 0x1d01u64;
+#[doc = "The result of canonicalizing an input according to URDCA-2015 and then expressing its hash value as a multihash value."]
+pub const URDCA_2015_CANON: u64 = 0xb403u64;
+#[doc = "G1 signature for BLS-12381-G2"]
+pub const BLS_12381_G1_SIG: u64 = 0xd0eau64;
+#[doc = "G2 signature for BLS-12381-G1"]
+pub const BLS_12381_G2_SIG: u64 = 0xd0ebu64;
+#[doc = "ES384 Signature Algorithm"]
+pub const ES284: u64 = 0xd01201u64;
+
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
