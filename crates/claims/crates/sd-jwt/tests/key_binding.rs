@@ -97,7 +97,7 @@ impl Presentation {
         sd_jwt
             .decode_reveal_verify_kb::<AnyClaims, _>(params, expected)
             .await
-            .map(|(_, verification)| verification)
+            .map(|result| result.map(|_| ()))
     }
 
     async fn verify_payload(&self, payload: KbJwtPayload) -> Verification {

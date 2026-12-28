@@ -41,8 +41,8 @@ use rand::{CryptoRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use ssi_claims_core::{
-    DateTimeProvider, InvalidClaims, ProofValidationError, ResolverProvider, SignatureError,
-    ValidateClaims, Verification,
+    DateTimeProvider, Invalid, InvalidClaims, ProofValidationError, ResolverProvider,
+    SignatureError, ValidateClaims, Verification,
 };
 use ssi_core::BytesBuf;
 pub use ssi_core::{json_pointer, JsonPointer, JsonPointerBuf};
@@ -388,16 +388,21 @@ impl SdJwt {
     /// The verification fails if the KB-JWT or the `cnf.jwk` claim is missing.
     /// Other confirmation methods are not supported.
     ///
-    /// Returns the decoded JWT with the verification status. The presentation
-    /// is valid only if both the returned `Result` and the [`Verification`] it
-    /// contains are `Ok`.
+    /// This does not check the `typ` header or the `aud` claim of the
+    /// issuer-signed JWT, and does not report an `exp` or `nbf` claim that the
+    /// holder did not disclose. It keeps no state, so the caller must accept
+    /// each nonce only once to prevent replay.
+    ///
+    /// Returns the revealed SD-JWT only if the presentation is valid. The inner
+    /// error means that a check failed. The outer error means that the
+    /// verification could not complete, or that a signature is wrong.
     ///
     /// [RFC 9901, Section 7.3]: <https://www.rfc-editor.org/rfc/rfc9901.html#section-7.3>
     pub async fn decode_reveal_verify_kb<T, P>(
         &'_ self,
         params: P,
         expected: ExpectedKeyBinding<'_>,
-    ) -> Result<(RevealedSdJwt<'_, T>, Verification), ProofValidationError>
+    ) -> Result<Result<RevealedSdJwt<'_, T>, Invalid>, ProofValidationError>
     where
         T: ClaimSet + DeserializeOwned + ValidateClaims<P, JwsSignature>,
         P: ResolverProvider<Resolver: JWKResolver> + DateTimeProvider,
@@ -407,19 +412,19 @@ impl SdJwt {
         let holder_jwk = decoded.jwt.signing_bytes.payload.holder_jwk()?;
 
         let (revealed, verification) = decoded.reveal_verify(params).await?;
-        if verification.is_err() {
-            return Ok((revealed, verification));
+        if let Err(e) = verification {
+            return Ok(Err(e));
         }
 
-        let verification = match holder_jwk {
-            Some(jwk) => {
-                self.verify_kb(&jwk, revealed.sd_alg, &expected, now)
-                    .await?
-            }
-            None => Err(InvalidClaims::other("missing `cnf.jwk` claim").into()),
+        let Some(holder_jwk) = holder_jwk else {
+            return Ok(Err(InvalidClaims::other("missing `cnf.jwk` claim").into()));
         };
 
-        Ok((revealed, verification))
+        let verification = self
+            .verify_kb(&holder_jwk, revealed.sd_alg, &expected, now)
+            .await?;
+
+        Ok(verification.map(|()| revealed))
     }
 }
 

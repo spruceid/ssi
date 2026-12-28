@@ -219,12 +219,12 @@ mod tests {
             max_age: Duration::from_secs(300),
         };
 
-        let (_, verification) = SD_JWT_KB
+        let result = SD_JWT_KB
             .decode_reveal_verify_kb::<ExampleClaims, _>(params, expected)
             .await
             .unwrap();
 
-        assert_eq!(verification, Ok(()));
+        assert_eq!(result.map(|_| ()), Ok(()));
     }
 
     #[async_std::test]
