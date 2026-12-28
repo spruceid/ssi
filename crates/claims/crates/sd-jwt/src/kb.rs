@@ -1,10 +1,14 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims, ValidateClaims};
-use ssi_jwk::Algorithm;
+use ssi_claims_core::{
+    chrono::{DateTime, Utc},
+    ClaimsValidity, DateTimeProvider, InvalidClaims, InvalidProof, ProofValidationError,
+    ValidateClaims, Verification, VerificationParameters,
+};
+use ssi_jwk::{Algorithm, JWK};
 use ssi_jws::{JwsPayload, ValidateJwsHeader};
-use ssi_jwt::{Claim, ExpirationTime, IssuedAt, Nonce, NotBefore};
+use ssi_jwt::{Claim, ExpirationTime, IssuedAt, Nonce, NotBefore, NumericDate};
 
 use crate::{SdAlg, SdJwt};
 
@@ -49,6 +53,79 @@ impl KbJwtPayload {
             nbf: None,
             claims: Default::default(),
         }
+    }
+}
+
+/// Values that the verifier expects in the KB-JWT of a presentation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedKeyBinding<'a> {
+    /// Identifier of this verifier, as defined by the presentation protocol.
+    ///
+    /// In OID4VP this is the Client Identifier, or the Origin prefixed with
+    /// `origin:` over the Digital Credentials API.
+    pub aud: &'a str,
+
+    /// Nonce that the verifier sent in its request for this presentation.
+    pub nonce: &'a str,
+
+    /// Maximum time between the `iat` claim of the KB-JWT and now.
+    ///
+    /// A KB-JWT with an `iat` in the future is always rejected.
+    pub max_age: Duration,
+}
+
+impl KbJwtPayload {
+    fn check_binding(
+        &self,
+        expected: &ExpectedKeyBinding,
+        sd_alg: SdAlg,
+        sd_jwt: &SdJwt,
+        now: DateTime<Utc>,
+    ) -> ClaimsValidity {
+        if self.aud != expected.aud {
+            return Err(InvalidClaims::other("KB-JWT `aud` mismatch"));
+        }
+
+        if self.nonce.0 != expected.nonce {
+            return Err(InvalidClaims::other("KB-JWT `nonce` mismatch"));
+        }
+
+        let age = NumericDate::from(now).as_seconds() - self.iat.0.as_seconds();
+        if age < 0.0 {
+            return Err(InvalidClaims::other("KB-JWT `iat` is in the future"));
+        }
+
+        if age > expected.max_age.as_secs_f64() {
+            return Err(InvalidClaims::other("KB-JWT `iat` is too old"));
+        }
+
+        if !self.sd_hash.verify(sd_alg, sd_jwt) {
+            return Err(InvalidClaims::other("KB-JWT `sd_hash` mismatch"));
+        }
+
+        Ok(())
+    }
+}
+
+impl SdJwt {
+    pub(crate) async fn verify_kb(
+        &self,
+        holder_jwk: &JWK,
+        sd_alg: SdAlg,
+        expected: &ExpectedKeyBinding<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Verification, ProofValidationError> {
+        let Some(kb_jwt) = self.decode_kb().map_err(ProofValidationError::input_data)? else {
+            return Ok(Err(InvalidProof::Missing.into()));
+        };
+
+        let payload = &kb_jwt.signing_bytes.payload;
+        if let Err(e) = payload.check_binding(expected, sd_alg, self, now) {
+            return Ok(Err(e.into()));
+        }
+
+        let params = VerificationParameters::from_resolver(holder_jwk).with_date_time(now);
+        kb_jwt.verify(params).await
     }
 }
 
@@ -120,17 +197,35 @@ impl Claim for SdHash {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
+    use std::{sync::LazyLock, time::Duration};
 
     use serde::Deserialize;
     use serde_json::json;
-    use ssi_claims_core::{ValidateClaims, VerificationParameters};
+    use ssi_claims_core::{chrono::DateTime, ValidateClaims, VerificationParameters};
     use ssi_core::JsonPointerBuf;
     use ssi_jwk::JWK;
     use ssi_jws::JwsPayload;
     use ssi_jwt::{ClaimSet, JWTClaims};
 
-    use crate::{sd_jwt, ConcealJwtClaims, KbJwtPayload, SdAlg, SdJwt};
+    use crate::{sd_jwt, ConcealJwtClaims, ExpectedKeyBinding, KbJwtPayload, SdAlg, SdJwt};
+
+    #[async_std::test]
+    async fn decode_reveal_verify_kb_rfc_example() {
+        let now = DateTime::from_timestamp(1748537244 + 10, 0).unwrap();
+        let params = VerificationParameters::from_resolver(&*JWK).with_date_time(now);
+        let expected = ExpectedKeyBinding {
+            aud: "https://verifier.example.org",
+            nonce: "1234567890",
+            max_age: Duration::from_secs(300),
+        };
+
+        let (_, verification) = SD_JWT_KB
+            .decode_reveal_verify_kb::<ExampleClaims, _>(params, expected)
+            .await
+            .unwrap();
+
+        assert_eq!(verification, Ok(()));
+    }
 
     #[async_std::test]
     async fn kb_sign() {
