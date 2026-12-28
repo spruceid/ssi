@@ -223,6 +223,16 @@ async fn ignores_key_in_kb_header() {
 }
 
 #[async_std::test]
+async fn rejects_kb_jwt_signed_by_key_in_kb_header() {
+    let p = Presentation::new().await;
+    let attacker = JWK::generate_p256();
+    let mut header = raw_header();
+    header["jwk"] = json!(attacker.to_public());
+    let outcome = raw_outcome(&p, &header, &raw_payload(&p.sd_jwt), &attacker).await;
+    assert_eq!(outcome, "invalid signature");
+}
+
+#[async_std::test]
 async fn accepts_valid_key_binding() {
     let p = Presentation::new().await;
     assert_eq!(p.verify_payload(p.payload()).await, Ok(()));
