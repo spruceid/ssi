@@ -100,7 +100,7 @@
 //!
 //! [RFC 7515]: <https://datatracker.ietf.org/doc/html/rfc7515>
 //! [RFC 7797]: <https://datatracker.ietf.org/doc/html/rfc7797>
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod error;
 pub use base64::DecodeError as Base64DecodeError;
 use base64::Engine;

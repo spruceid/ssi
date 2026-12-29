@@ -1,4 +1,4 @@
-#![cfg_attr(docsrs, feature(doc_auto_cfg))]
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 use sshkeys::PublicKeyKind;
 use ssi_jwk::{Base64urlUInt, Params as JWKParams, JWK};
