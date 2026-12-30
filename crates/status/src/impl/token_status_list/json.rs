@@ -1,5 +1,5 @@
 //! JWT encoding of a Status Lists.
-use std::borrow::Cow;
+use std::{borrow::Cow, time::SystemTime};
 
 use base64::prelude::{Engine, BASE64_URL_SAFE};
 use flate2::Compression;
@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use ssi_claims_core::ValidateClaims;
 use ssi_jws::ValidateJwsHeader;
 use ssi_jwt::{
-    match_claim_type, AnyClaims, Claim, ClaimSet, InvalidClaimValue, IssuedAt, Issuer, JWTClaims,
-    Subject,
+    match_claim_type, AnyClaims, Claim, ClaimSet, ExpirationTime, InvalidClaimValue, IssuedAt,
+    Issuer, JWTClaims, Subject,
 };
 
 use crate::{
@@ -43,6 +43,10 @@ pub fn decode_status_list_jwt(mut claims: impl ClaimSet) -> Result<StatusList, D
         .try_remove()
         .map_err(DecodeError::claim)?
         .map(TimeToLiveClaim::unwrap);
+    let expires_at = claims
+        .try_remove::<ExpirationTime>()
+        .map_err(DecodeError::claim)?
+        .map(|exp| SystemTime::from(chrono::DateTime::<chrono::Utc>::from(exp.0)));
 
     let bit_string = claims
         .try_remove::<JsonStatusList>()
@@ -50,7 +54,7 @@ pub fn decode_status_list_jwt(mut claims: impl ClaimSet) -> Result<StatusList, D
         .ok_or(DecodeError::MissingStatusList)?
         .decode(None)?;
 
-    Ok(StatusList::new(bit_string, ttl))
+    Ok(StatusList::new(bit_string, ttl).with_expires_at(expires_at))
 }
 
 /// Status List JWT private claims.
@@ -249,7 +253,42 @@ impl StatusMapEntry for StatusListReference {
 
 #[cfg(test)]
 mod tests {
-    use crate::token_status_list::json::JsonStatusList;
+    use std::time::{Duration, SystemTime};
+
+    use crate::{
+        token_status_list::json::{decode_status_list_jwt, JsonStatusList, StatusListJwt},
+        StatusMap,
+    };
+
+    fn claims(exp: Option<u64>) -> StatusListJwt {
+        let mut value = serde_json::json!({
+            "iss": "https://example.com",
+            "sub": "https://example.com/statuslists/1",
+            "iat": 1_686_920_170,
+            "ttl": 43200,
+            "status_list": { "bits": 1, "lst": "eNrbuRgAAhcBXQ==" }
+        });
+        if let Some(exp) = exp {
+            value["exp"] = exp.into();
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn decoded_list_expires_at_exp() {
+        let list = decode_status_list_jwt(claims(Some(2_291_720_170))).unwrap();
+        assert_eq!(
+            list.expires_at(),
+            Some(SystemTime::UNIX_EPOCH + Duration::from_secs(2_291_720_170))
+        );
+        assert_eq!(list.time_to_live(), Some(Duration::from_secs(43200)));
+    }
+
+    #[test]
+    fn decoded_list_without_exp_has_no_expiry() {
+        let list = decode_status_list_jwt(claims(None)).unwrap();
+        assert_eq!(list.expires_at(), None);
+    }
 
     #[test]
     fn deserialize_json_status_list() {

@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 mod r#impl;
 use iref::Uri;
@@ -69,6 +69,16 @@ pub trait StatusMap: Clone {
     /// Maximum duration an implementer is allowed to cache a
     /// status list.
     fn time_to_live(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Instant after which the status list is no longer valid, if the list
+    /// states one (the `exp` claim of a token status list, the `validUntil`
+    /// property of a bitstring status list credential).
+    ///
+    /// A cache must not serve the list past this instant, whatever its
+    /// [`time_to_live`](Self::time_to_live).
+    fn expires_at(&self) -> Option<SystemTime> {
         None
     }
 

@@ -135,6 +135,13 @@ impl StatusMap for AnyDecodedStatusMap {
         }
     }
 
+    fn expires_at(&self) -> Option<std::time::SystemTime> {
+        match self {
+            Self::BitstringStatusList(m) => m.expires_at(),
+            Self::TokenStatusList(m) => m.expires_at(),
+        }
+    }
+
     fn get_by_key(
         &self,
         status_size: Option<u8>,
