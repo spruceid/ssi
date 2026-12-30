@@ -176,7 +176,7 @@ mod tests {
 
         let verification_method = Multikey::from_public_key(
             VERIFICATION_METHOD_IRI.to_owned(),
-            uri!("did:method:controller").to_owned(),
+            uri!("did:key:zUC7DerdEmfZ8f4pFajXgGwJoMkV1ofMTmEG5UoNvnWiPiLuGKNeqgRpLH2TV4Xe5mJ2cXV76gRN7LFQwapF1VFu6x2yrr5ci1mXqC1WNUrnHnLgvfZfMH7h6xP6qsf9EKRQrPQ").to_owned(),
             &*PUBLIC_KEY,
         );
 

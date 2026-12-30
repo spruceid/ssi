@@ -21,7 +21,7 @@ impl Controller for TestController {
 }
 
 pub struct TestResolver {
-    methods: HashMap<IriBuf, AnyMethod>,
+    pub methods: HashMap<IriBuf, AnyMethod>,
     controllers: HashMap<IriBuf, TestController>,
 }
 

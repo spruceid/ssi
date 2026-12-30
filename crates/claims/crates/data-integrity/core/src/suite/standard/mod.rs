@@ -199,9 +199,16 @@ where
             ProofValidationError::InvalidVerificationMethod("missing controller".to_owned())
         })?;
 
+        if method.id().as_str().split('#').next() != Some(controller.as_str()) {
+            return Err(ProofValidationError::InvalidVerificationMethod(format!(
+                "`{}` does not belong to its controller `{controller}`",
+                method.id()
+            )));
+        }
+
         // This is a second lookup, after the verification method resolution above.
         // A resolver that does not cache can fetch the same document twice: for
-        // example, a `did:web` document costs two network round trips per proof.
+        // example, a `did:web` document costs two fetches per proof.
         verifier
             .resolver()
             .ensure_allows_verification_method(controller, method.id(), proof.proof_purpose)

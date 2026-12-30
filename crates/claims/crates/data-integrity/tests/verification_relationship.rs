@@ -3,12 +3,15 @@
 mod common;
 
 use common::TestResolver;
+use iref::Iri;
 use json_syntax::Parse;
 use ssi_claims_core::{
-    ProofValidationError, SignatureEnvironment, Verification, VerificationParameters,
+    Invalid, InvalidProof, ProofValidationError, SignatureEnvironment, Verification,
+    VerificationParameters,
 };
 use ssi_data_integrity::{
-    AnySignatureOptions, AnySuite, CryptographicSuite, DataIntegrityDocument, ProofConfiguration,
+    AnyDataIntegrity, AnySignatureOptions, AnySuite, CryptographicSuite, DataIntegrityDocument,
+    ProofConfiguration,
 };
 use ssi_verification_methods::{
     multikey::MultikeyPair, AnyMethod, ProofPurpose, SingleSecretSigner,
@@ -18,13 +21,19 @@ const CONTROLLER: &str = "https://vc.example/issuers/5678";
 const ASSERTION_KEY: &str = "https://vc.example/issuers/5678#k1";
 const AUTHENTICATION_KEY: &str = "https://vc.example/issuers/5678#k2";
 
-const PUBLIC_KEY: &str = "zDnaepBuvsQ8cpsWrVKw8fbpGpvPeNSjVPTWoq6cRqaYzBKVP";
-const SECRET_KEY: &str = "z42twTcNeSYcnqg1FLuSFs2bsGH3ZqbRHFmvS9XMsYhjxvHN";
+const OTHER_CONTROLLER: &str = "https://vc.example/issuers/other";
+
+const PUBLIC_KEY: &str = "zDnaenR9sHDyvnjoshtNXxNeSJZynEVC6m89YtBjwoDzC6vEj";
+const SECRET_KEY: &str = "z42twqJM7wnxWrru6qnvQRbr59ndDZxEtmFg17KH4fN7of1Q";
+
+const ATTACKER_PUBLIC_KEY: &str = "zDnaehg1g5yXXrnhktsBkCwbrNCY6g8C4BwYkoS2d1T3sLMtP";
+const ATTACKER_SECRET_KEY: &str = "z42tpLeefjKCi4xRK2nqbgv9VFKHW24DWHfwADDL3xxCv3T7";
 
 const CREDENTIAL: &str = r#"{
     "@context": [
         "https://www.w3.org/2018/credentials/v1",
-        "https://w3id.org/security/data-integrity/v2"
+        "https://w3id.org/security/data-integrity/v2",
+        "https://w3id.org/security/multikey/v1"
     ],
     "type": ["VerifiableCredential"],
     "issuer": "https://vc.example/issuers/5678",
@@ -34,8 +43,14 @@ const CREDENTIAL: &str = r#"{
 
 fn resolver() -> TestResolver {
     TestResolver::new([
-        (multikey(ASSERTION_KEY), ProofPurpose::Assertion),
-        (multikey(AUTHENTICATION_KEY), ProofPurpose::Authentication),
+        (
+            parse(&multikey(ASSERTION_KEY, CONTROLLER, PUBLIC_KEY)),
+            ProofPurpose::Assertion,
+        ),
+        (
+            parse(&multikey(AUTHENTICATION_KEY, CONTROLLER, PUBLIC_KEY)),
+            ProofPurpose::Authentication,
+        ),
     ])
 }
 
@@ -44,61 +59,133 @@ fn parse<T: serde::de::DeserializeOwned>(src: &str) -> T {
     json_syntax::from_value(json).unwrap()
 }
 
-fn multikey(id: &str) -> AnyMethod {
-    parse(&format!(
+fn multikey(id: &str, controller: &str, public_key: &str) -> String {
+    format!(
         r#"{{
             "type": "Multikey",
             "id": "{id}",
-            "controller": "{CONTROLLER}",
-            "publicKeyMultibase": "{PUBLIC_KEY}"
+            "controller": "{controller}",
+            "publicKeyMultibase": "{public_key}"
         }}"#
-    ))
+    )
 }
 
-async fn sign_and_verify_assertion(method_id: &str) -> Result<Verification, ProofValidationError> {
+async fn sign_assertion(
+    verification_method: &str,
+    resolver: &TestResolver,
+    public_key: &str,
+    secret_key: &str,
+) -> AnyDataIntegrity {
     let configuration: ProofConfiguration<AnySuite> = parse(&format!(
         r#"{{
             "type": "DataIntegrityProof",
             "cryptosuite": "ecdsa-rdfc-2019",
             "created": "2023-02-24T23:36:38Z",
-            "verificationMethod": "{method_id}",
+            "verificationMethod": {verification_method},
             "proofPurpose": "assertionMethod"
         }}"#
     ));
     let key_pair: MultikeyPair = parse(&format!(
-        r#"{{ "publicKeyMultibase": "{PUBLIC_KEY}", "secretKeyMultibase": "{SECRET_KEY}" }}"#
+        r#"{{ "publicKeyMultibase": "{public_key}", "secretKeyMultibase": "{secret_key}" }}"#
     ));
     let document: DataIntegrityDocument = parse(CREDENTIAL);
-    let resolver = resolver();
 
     let (suite, options) = configuration.into_suite_and_options();
-    let vc = suite
+    suite
         .sign_with(
             SignatureEnvironment::default(),
             document,
-            &resolver,
+            resolver,
             SingleSecretSigner::new(key_pair.secret_jwk().unwrap()).into_local(),
             options.cast(),
             AnySignatureOptions::default(),
         )
         .await
-        .expect("signing");
+        .expect("signing")
+}
+
+async fn verify_reference(
+    method_id: &str,
+    resolver: TestResolver,
+) -> Result<Verification, ProofValidationError> {
+    sign_assertion(
+        &format!(r#""{method_id}""#),
+        &resolver,
+        PUBLIC_KEY,
+        SECRET_KEY,
+    )
+    .await
+    .verify(VerificationParameters::from_resolver(resolver))
+    .await
+}
+
+async fn verify_embedded_attacker_key(
+    resolver: TestResolver,
+) -> Result<Verification, ProofValidationError> {
+    let method = multikey(ASSERTION_KEY, CONTROLLER, ATTACKER_PUBLIC_KEY);
+    let attacker_resolver = TestResolver::new([(parse(&method), ProofPurpose::Assertion)]);
+    let vc = sign_assertion(
+        &method,
+        &attacker_resolver,
+        ATTACKER_PUBLIC_KEY,
+        ATTACKER_SECRET_KEY,
+    )
+    .await;
+
+    let control = vc
+        .verify(VerificationParameters::from_resolver(attacker_resolver))
+        .await;
+    assert!(matches!(control, Ok(Ok(()))), "{control:?}");
 
     vc.verify(VerificationParameters::from_resolver(resolver))
         .await
 }
 
 #[async_std::test]
-async fn accepts_key_listed_for_the_proof_purpose() {
-    let result = sign_and_verify_assertion(ASSERTION_KEY).await;
+async fn accepts_key_authorized_by_controller_for_proof_purpose() {
+    let result = verify_reference(ASSERTION_KEY, resolver()).await;
     assert!(matches!(result, Ok(Ok(()))), "{result:?}");
 }
 
 #[async_std::test]
-async fn rejects_key_not_listed_for_the_proof_purpose() {
-    let result = sign_and_verify_assertion(AUTHENTICATION_KEY).await;
+async fn rejects_key_not_authorized_by_controller_for_proof_purpose() {
+    let result = verify_reference(AUTHENTICATION_KEY, resolver()).await;
     assert!(
         matches!(result, Err(ProofValidationError::InvalidKeyUse)),
+        "{result:?}"
+    );
+}
+
+#[async_std::test]
+async fn rejects_method_id_outside_its_controller_document() {
+    let method: AnyMethod = parse(&multikey(ASSERTION_KEY, OTHER_CONTROLLER, PUBLIC_KEY));
+    let resolver = TestResolver::new([(method, ProofPurpose::Assertion)]);
+    let result = verify_reference(ASSERTION_KEY, resolver).await;
+    assert!(
+        matches!(
+            result,
+            Err(ProofValidationError::InvalidVerificationMethod(_))
+        ),
+        "{result:?}"
+    );
+}
+
+#[async_std::test]
+async fn embedded_key_does_not_override_resolver_key() {
+    let result = verify_embedded_attacker_key(resolver()).await;
+    assert!(
+        matches!(result, Ok(Err(Invalid::Proof(InvalidProof::Signature)))),
+        "{result:?}"
+    );
+}
+
+#[async_std::test]
+async fn rejects_embedded_key_missing_from_resolver() {
+    let mut resolver = resolver();
+    resolver.methods.remove(Iri::new(ASSERTION_KEY).unwrap());
+    let result = verify_embedded_attacker_key(resolver).await;
+    assert!(
+        matches!(&result, Err(ProofValidationError::Other(e)) if e == "unknown key"),
         "{result:?}"
     );
 }
