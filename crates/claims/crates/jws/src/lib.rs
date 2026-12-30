@@ -125,6 +125,9 @@ pub use signature::*;
 mod verification;
 pub use verification::*;
 
+mod critical;
+pub use critical::*;
+
 /// Decoded JWS parts.
 #[derive(Clone, PartialEq, Eq)]
 pub struct JwsParts<T = Vec<u8>> {
@@ -345,6 +348,9 @@ pub enum DecodeError {
     #[error("invalid header: {0}")]
     Header(InvalidHeader),
 
+    #[error("invalid `crit` header parameter: {0}")]
+    Critical(CriticalHeaderError),
+
     #[error("invalid payload: {0}")]
     Payload(Base64DecodeError),
 
@@ -395,6 +401,7 @@ pub struct Header {
 
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "crit")]
+    #[serde(default, deserialize_with = "critical::deserialize_critical")]
     pub critical: Option<Vec<String>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1095,7 +1102,8 @@ pub fn split_detached_jws(jws: &str) -> Result<(&str, &str), Error> {
 
 /// Decode JWS parts (JOSE header, payload, and signature) into useful values.
 /// The payload argument is bytes since it may be unencoded if the b64:false header parameter is used; otherwise it must be a base64url-encoded string. Header and signature are always expected to be base64url-encoded.
-/// "crit" (critical) header parameters are checked and disallowed if unrecognized/unsupported.
+/// The "crit" (critical) header parameter is checked with [`Header::check_critical`]:
+/// only the extensions in [`UNDERSTOOD_CRITICAL_EXTENSIONS`] are accepted.
 pub fn decode_jws_parts(
     header_b64: &str,
     payload_enc: &[u8],
@@ -1103,19 +1111,12 @@ pub fn decode_jws_parts(
 ) -> Result<DecodedJws<'static>, Error> {
     let signature = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(signature_b64)?;
     let header = Header::decode(header_b64.as_bytes())?;
+    header.check_critical(&[])?;
     let payload = if header.base64urlencode_payload.unwrap_or(true) {
         base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(payload_enc)?
     } else {
         payload_enc.to_vec()
     };
-    for name in header.critical.iter().flatten() {
-        match name.as_str() {
-            "alg" | "jku" | "jwk" | "kid" | "x5u" | "x5c" | "x5t" | "x5t#S256" | "typ" | "cty"
-            | "crit" => return Err(Error::InvalidCriticalHeader),
-            "b64" => {}
-            _ => return Err(Error::UnknownCriticalHeader),
-        }
-    }
     let signing_input = [header_b64.as_bytes(), b".", payload_enc].concat();
     Ok(DecodedJws::new(
         DecodedSigningBytes::new(Cow::Owned(signing_input), header, payload),
