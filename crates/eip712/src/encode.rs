@@ -8,6 +8,57 @@ use crate::{
 
 static EMPTY_32: [u8; 32] = [0; 32];
 
+/// Maximum nesting of structs and arrays in an encoded value.
+pub const MAX_ENCODING_DEPTH: usize = 64;
+
+/// Maximum work for encoding one value, in bytes: the `encodeType` strings of
+/// the struct types it uses, plus, per struct member, 32 bytes and the length of
+/// its name (looked up in every instance), and 32 bytes per array element.
+///
+/// Members missing from the value count too, since they encode as 32 bytes, and
+/// each struct type's `encodeType` includes every struct type it references
+/// (<https://eips.ethereum.org/EIPS/eip-712#definition-of-encodetype>).
+pub const MAX_ENCODING_WORK: usize = 4 * 1024 * 1024;
+
+/// State of one encoding: struct type hashes computed so far, so each struct
+/// type is hashed once however many instances the value has, the current
+/// nesting depth, and the work done.
+#[derive(Default)]
+struct Encoder {
+    type_hashes: HashMap<StructName, [u8; 32]>,
+    depth: usize,
+    work: usize,
+}
+
+impl Encoder {
+    fn type_hash(
+        &mut self,
+        struct_name: &StructName,
+        struct_type: &TypeDefinition,
+        types: &Types,
+    ) -> Result<[u8; 32], TypedDataHashError> {
+        if let Some(hash) = self.type_hashes.get(struct_name) {
+            return Ok(*hash);
+        }
+        let encoded_type = struct_type.encode(struct_name, types)?;
+        self.spend(encoded_type.len())?;
+        let hash = keccak(encoded_type).to_fixed_bytes();
+        self.type_hashes.insert(struct_name.clone(), hash);
+        Ok(hash)
+    }
+
+    /// Fails with [`TypedDataHashError::TooMuchWork`] once the total exceeds
+    /// [`MAX_ENCODING_WORK`].
+    fn spend(&mut self, bytes: usize) -> Result<(), TypedDataHashError> {
+        self.work = self.work.saturating_add(bytes);
+        if self.work > MAX_ENCODING_WORK {
+            Err(TypedDataHashError::TooMuchWork(MAX_ENCODING_WORK))
+        } else {
+            Ok(())
+        }
+    }
+}
+
 impl Value {
     pub fn as_bytes(&self) -> Result<Option<Vec<u8>>, TypedDataHashError> {
         let bytes = match self {
@@ -29,9 +80,44 @@ impl Value {
     /// Note: this implementation follows eth-sig-util
     /// which [diverges from EIP-712 when encoding arrays][2].
     ///
+    /// Fails with [`TypedDataHashError::TooDeep`] if structs and arrays are
+    /// nested more than [`MAX_ENCODING_DEPTH`] levels deep, and with
+    /// [`TypedDataHashError::TooMuchWork`] past [`MAX_ENCODING_WORK`].
+    ///
     /// [1]: <https://eips.ethereum.org/EIPS/eip-712#definition-of-encodedata>
     /// [2]: <https://github.com/MetaMask/eth-sig-util/issues/106>
     pub fn encode(&self, type_: &TypeRef, types: &Types) -> Result<Vec<u8>, TypedDataHashError> {
+        self.encode_with(type_, types, &mut Encoder::default())
+    }
+
+    fn encode_with(
+        &self,
+        type_: &TypeRef,
+        types: &Types,
+        encoder: &mut Encoder,
+    ) -> Result<Vec<u8>, TypedDataHashError> {
+        let is_container = matches!(
+            type_,
+            TypeRef::Struct(_) | TypeRef::Array(_) | TypeRef::ArrayN(_, _)
+        );
+        if !is_container {
+            return self.encode_value(type_, types, encoder);
+        }
+        if encoder.depth >= MAX_ENCODING_DEPTH {
+            return Err(TypedDataHashError::TooDeep(MAX_ENCODING_DEPTH));
+        }
+        encoder.depth += 1;
+        let result = self.encode_value(type_, types, encoder);
+        encoder.depth -= 1;
+        result
+    }
+
+    fn encode_value(
+        &self,
+        type_: &TypeRef,
+        types: &Types,
+        encoder: &mut Encoder,
+    ) -> Result<Vec<u8>, TypedDataHashError> {
         let bytes = match type_ {
             TypeRef::Bytes => {
                 let bytes_opt;
@@ -150,9 +236,10 @@ impl Value {
                         ));
                     }
                 };
+                encoder.spend(array.len().saturating_mul(32))?;
                 let mut enc = Vec::with_capacity(32 * array.len());
                 for member in array {
-                    let mut member_enc = encode_field(member, member_type, types)?;
+                    let mut member_enc = encode_field(member, member_type, types, encoder)?;
                     enc.append(&mut member_enc);
                 }
                 enc
@@ -172,9 +259,10 @@ impl Value {
                 if len != n {
                     return Err(TypedDataHashError::ExpectedArrayLength(n, len));
                 }
+                encoder.spend(n.saturating_mul(32))?;
                 let mut enc = Vec::with_capacity(32 * n);
                 for member in array {
-                    let mut member_enc = encode_field(member, member_type, types)?;
+                    let mut member_enc = encode_field(member, member_type, types, encoder)?;
                     enc.append(&mut member_enc);
                 }
                 enc
@@ -192,14 +280,23 @@ impl Value {
                         ));
                     }
                 };
+                let members = struct_type.member_variables();
+                let names_len = members
+                    .iter()
+                    .fold(0usize, |len, m| len.saturating_add(m.name.len()));
+                encoder.spend(
+                    (members.len() + 1)
+                        .saturating_mul(32)
+                        .saturating_add(names_len),
+                )?;
                 let mut enc = Vec::with_capacity(32 * (struct_type.member_variables().len() + 1));
-                let type_hash = struct_type.hash(struct_name, types)?;
+                let type_hash = encoder.type_hash(struct_name, struct_type, types)?;
                 enc.append(&mut type_hash.to_vec());
                 let mut keys: std::collections::HashSet<String> =
                     hash_map.keys().map(|k| k.to_owned()).collect();
                 for member in struct_type.member_variables() {
                     let mut member_enc = match hash_map.get(&member.name) {
-                        Some(value) => encode_field(value, &member.type_, types)?,
+                        Some(value) => encode_field(value, &member.type_, types, encoder)?,
                         // Allow missing member structs
                         None => EMPTY_32.to_vec(),
                     };
@@ -222,12 +319,13 @@ fn encode_field(
     data: &Value,
     type_: &TypeRef,
     types: &Types,
+    encoder: &mut Encoder,
 ) -> Result<Vec<u8>, TypedDataHashError> {
     let is_struct_or_array = matches!(
         type_,
         TypeRef::Struct(_) | TypeRef::Array(_) | TypeRef::ArrayN(_, _)
     );
-    let encoded = data.encode(type_, types)?;
+    let encoded = data.encode_with(type_, types, encoder)?;
     if is_struct_or_array {
         let hash = keccak(&encoded).to_fixed_bytes().to_vec();
         Ok(hash)
@@ -260,21 +358,26 @@ impl TypeDefinition {
     }
 }
 
+/// Collects every struct type reachable from `type_` through its members.
+///
+/// Iterative, so the length of a reference chain doesn't bound the stack.
 fn gather_referenced_struct_types<'a>(
     type_: &'a TypeDefinition,
     types: &'a Types,
     memo: &mut HashMap<&'a String, &'a TypeDefinition>,
 ) -> Result<(), TypedDataHashError> {
-    for member in type_.member_variables() {
-        if let Some(struct_name) = member.type_.as_struct_name() {
-            use std::collections::hash_map::Entry;
-            let entry = memo.entry(struct_name);
-            if let Entry::Vacant(o) = entry {
-                let referenced_struct = types.get(struct_name).ok_or_else(|| {
-                    TypedDataHashError::MissingReferencedType(struct_name.to_string())
-                })?;
-                o.insert(referenced_struct);
-                gather_referenced_struct_types(referenced_struct, types, memo)?;
+    use std::collections::hash_map::Entry;
+    let mut pending = vec![type_];
+    while let Some(type_) = pending.pop() {
+        for member in type_.member_variables() {
+            if let Some(struct_name) = member.type_.as_struct_name() {
+                if let Entry::Vacant(o) = memo.entry(struct_name) {
+                    let referenced_struct = types.get(struct_name).ok_or_else(|| {
+                        TypedDataHashError::MissingReferencedType(struct_name.to_string())
+                    })?;
+                    o.insert(referenced_struct);
+                    pending.push(referenced_struct);
+                }
             }
         }
     }

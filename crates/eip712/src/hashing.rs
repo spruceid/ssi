@@ -38,6 +38,10 @@ pub enum TypedDataHashError {
     ExpectedHex,
     #[error("Untyped properties: {0:?}")]
     UntypedProperties(Vec<String>),
+    #[error("Structs and arrays nested more than {0} levels deep")]
+    TooDeep(usize),
+    #[error("Encoding needs more than {0} bytes of work")]
+    TooMuchWork(usize),
 }
 
 impl Value {

@@ -88,49 +88,73 @@ impl TypeRef {
     }
 }
 
+/// Maximum number of array dimensions in a type string (`uint8[][4]` has 2).
+pub const MAX_ARRAY_DIMENSIONS: usize = 32;
+
 #[derive(Debug, thiserror::Error)]
 pub enum TypeParseError {
     #[error("Unmatched bracket")]
     UnmatchedBracket,
     #[error("Unable to parse data type size: {0}")]
     SizeParse(#[from] ParseIntError),
+    #[error("Type has more than {0} array dimensions")]
+    TooManyDimensions(usize),
 }
 
 impl FromStr for TypeRef {
     type Err = TypeParseError;
 
+    /// Parses a type string, at most [`MAX_ARRAY_DIMENSIONS`] array dimensions
+    /// deep.
     fn from_str(string: &str) -> Result<Self, Self::Err> {
-        match string {
-            "bytes" => return Ok(TypeRef::Bytes),
-            "string" => return Ok(TypeRef::String),
-            "address" => return Ok(TypeRef::Address),
-            "bool" => return Ok(TypeRef::Bool),
-            _ => {}
-        }
-
-        if string.ends_with(']') {
-            let mut parts = string.rsplitn(2, '[');
-            let amount_str = parts.next().unwrap().split(']').next().unwrap();
-            let inner = parts.next().ok_or(TypeParseError::UnmatchedBracket)?;
-            let base = inner.parse()?;
-            if amount_str.is_empty() {
-                return Ok(TypeRef::Array(Box::new(base)));
-            } else {
-                return Ok(TypeRef::ArrayN(
-                    Box::new(base),
-                    usize::from_str(amount_str)?,
-                ));
+        // Array suffixes, outermost (rightmost) first. `None` is `[]`.
+        let mut dimensions: Vec<Option<usize>> = Vec::new();
+        let mut base = string;
+        while base.ends_with(']') {
+            if dimensions.len() == MAX_ARRAY_DIMENSIONS {
+                return Err(TypeParseError::TooManyDimensions(MAX_ARRAY_DIMENSIONS));
             }
-        } else if let Some(suffix) = string.strip_prefix("uint") {
-            return Ok(TypeRef::UintN(usize::from_str(suffix)?));
-        } else if let Some(suffix) = string.strip_prefix("int") {
-            return Ok(TypeRef::IntN(usize::from_str(suffix)?));
-        } else if let Some(suffix) = string.strip_prefix("bytes") {
-            return Ok(TypeRef::BytesN(usize::from_str(suffix)?));
+            let (inner, amount) = base
+                .rsplit_once('[')
+                .ok_or(TypeParseError::UnmatchedBracket)?;
+            let amount = amount.split(']').next().unwrap_or_default();
+            dimensions.push(if amount.is_empty() {
+                None
+            } else {
+                Some(usize::from_str(amount)?)
+            });
+            base = inner;
         }
 
-        Ok(TypeRef::Struct(string.to_owned()))
+        let mut type_ = parse_non_array_type(base)?;
+        for dimension in dimensions.into_iter().rev() {
+            type_ = match dimension {
+                None => TypeRef::Array(Box::new(type_)),
+                Some(n) => TypeRef::ArrayN(Box::new(type_), n),
+            };
+        }
+        Ok(type_)
     }
+}
+
+fn parse_non_array_type(string: &str) -> Result<TypeRef, TypeParseError> {
+    match string {
+        "bytes" => return Ok(TypeRef::Bytes),
+        "string" => return Ok(TypeRef::String),
+        "address" => return Ok(TypeRef::Address),
+        "bool" => return Ok(TypeRef::Bool),
+        _ => {}
+    }
+
+    if let Some(suffix) = string.strip_prefix("uint") {
+        return Ok(TypeRef::UintN(usize::from_str(suffix)?));
+    } else if let Some(suffix) = string.strip_prefix("int") {
+        return Ok(TypeRef::IntN(usize::from_str(suffix)?));
+    } else if let Some(suffix) = string.strip_prefix("bytes") {
+        return Ok(TypeRef::BytesN(usize::from_str(suffix)?));
+    }
+
+    Ok(TypeRef::Struct(string.to_owned()))
 }
 
 impl TryFrom<String> for TypeRef {
