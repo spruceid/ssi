@@ -771,7 +771,12 @@ impl TryFrom<&RSAParams> for rsa::RsaPublicKey {
         let n = params.modulus.as_ref().ok_or(Error::MissingModulus)?;
         let e = params.exponent.as_ref().ok_or(Error::MissingExponent)?;
         check_max_modulus_size(&n.0)?;
-        Ok(Self::new(n.into(), e.into())?)
+        // `RsaPublicKey::new` stops at 4096 bits.
+        Ok(Self::new_with_max_size(
+            n.into(),
+            e.into(),
+            RSAParams::MAX_MODULUS_BITS,
+        )?)
     }
 }
 
@@ -802,7 +807,7 @@ impl TryFrom<&RSAParams> for rsa::RsaPrivateKey {
         for prime in params.other_primes_info.iter().flatten() {
             primes.push((&prime.prime_factor).into());
         }
-        Ok(Self::from_components(n.into(), e.into(), d.into(), primes))
+        Ok(Self::from_components(n.into(), e.into(), d.into(), primes)?)
     }
 }
 
@@ -1475,6 +1480,18 @@ mod tests {
     #[test]
     fn rsa_from_str() {
         let _key: JWK = serde_json::from_str(RSA_JSON).unwrap();
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_key_conversion() {
+        let key: JWK = serde_json::from_str(RSA_JSON).unwrap();
+        let Params::RSA(params) = &key.params else {
+            panic!("not an RSA key")
+        };
+        let private = rsa::RsaPrivateKey::try_from(params).unwrap();
+        let public = rsa::RsaPublicKey::try_from(params).unwrap();
+        assert_eq!(private.to_public_key(), public);
     }
 
     #[test]
