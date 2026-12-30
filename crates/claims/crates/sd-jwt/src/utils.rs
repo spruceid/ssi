@@ -2,9 +2,15 @@ pub const fn is_url_safe_base64_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')
 }
 
+/// [`Vec::retain_mut`] with a fallible predicate.
 pub trait TryRetainMut {
     type Item;
 
+    /// Keeps the items for which `f` returns `Ok(true)`, stopping at the first
+    /// error.
+    ///
+    /// `f` also gets the number of items kept before the current one, which
+    /// is the index the item has once the others are removed.
     fn try_retain_mut<E>(
         &mut self,
         f: impl FnMut(usize, &mut Self::Item) -> Result<bool, E>,
@@ -20,12 +26,14 @@ impl<T> TryRetainMut for Vec<T> {
     ) -> Result<(), E> {
         let mut result = Ok(());
 
-        let mut i = 0;
+        let mut kept = 0;
         self.retain_mut(|t| {
             if result.is_ok() {
-                match f(i, t) {
+                match f(kept, t) {
                     Ok(retain) => {
-                        i += 1;
+                        if retain {
+                            kept += 1;
+                        }
                         retain
                     }
                     Err(e) => {
