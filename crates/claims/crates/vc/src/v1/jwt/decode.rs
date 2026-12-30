@@ -3,6 +3,10 @@ use std::fmt;
 use chrono::{DateTime, Utc};
 use ssi_jwt::ClaimSet;
 
+fn date_time_value(time: DateTime<Utc>) -> json_syntax::Value {
+    xsd_types::DateTime::from(time).to_string().into()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum JwtVcDecodeError {
     #[error("unable to read claim: {0}")]
@@ -73,35 +77,21 @@ fn decode_jwt_vc_specific_headers(
         .try_remove::<ssi_jwt::JwtId>()
         .map_err(JwtVcDecodeError::claim)?;
 
-    if let Some(ssi_jwt::ExpirationTime(exp)) = exp {
-        let exp_date_time: chrono::LocalResult<DateTime<Utc>> = exp.into();
-        if let Some(time) = exp_date_time.latest() {
-            let credential_subject = target
-                .get_mut_or_insert_with("credentialSubject", || json_syntax::Object::new().into());
-            let kind = credential_subject.kind();
+    let properties = super::ValidityProperties::of(target);
 
-            credential_subject
-                .as_object_mut()
-                .ok_or(JwtVcDecodeError::InvalidCredentialSubject(kind))?
-                .insert(
-                    "expirationDate".into(),
-                    xsd_types::DateTime::from(time).to_string().into(),
-                );
-        }
+    if let Some(ssi_jwt::ExpirationTime(exp)) = exp {
+        target.insert(properties.end.into(), date_time_value(exp.into()));
     }
 
     if let Some(ssi_jwt::Issuer(iss)) = iss {
         target.insert("issuer".into(), iss.into_string().into());
     }
 
-    if let Some(nbf) = iat.or(nbf) {
-        let nbf_date_time: chrono::LocalResult<DateTime<Utc>> = nbf.into();
-        if let Some(time) = nbf_date_time.latest() {
-            target.insert(
-                "issuanceDate".into(),
-                xsd_types::DateTime::from(time).to_string().into(),
-            );
-        }
+    // The VC-JWT mapping (VC Data Model 1.1, section 6.3.1) maps `nbf` to the
+    // start of the validity period. It does not map `iat`, which only stands
+    // in when `nbf` is absent.
+    if let Some(start) = nbf.or(iat) {
+        target.insert(properties.start.into(), date_time_value(start.into()));
     }
 
     if let Some(ssi_jwt::Subject(sub)) = sub {
@@ -187,14 +177,10 @@ fn decode_jwt_vp_specific_headers(
         target.insert("holder".into(), iss.into_string().into());
     }
 
-    if let Some(nbf) = iat.or(nbf) {
-        let nbf_date_time: chrono::LocalResult<DateTime<Utc>> = nbf.into();
-        if let Some(time) = nbf_date_time.latest() {
-            target.insert(
-                "issuanceDate".into(),
-                xsd_types::DateTime::from(time).to_string().into(),
-            );
-        }
+    // As for credentials, `nbf` maps to `issuanceDate` and `iat` only stands
+    // in when `nbf` is absent.
+    if let Some(start) = nbf.or(iat) {
+        target.insert("issuanceDate".into(), date_time_value(start.into()));
     }
 
     if let Some(ssi_jwt::JwtId(jti)) = jti {

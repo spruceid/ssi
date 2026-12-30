@@ -1,10 +1,14 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, time::Duration};
 
 use serde::{Deserialize, Serialize};
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims, ValidateClaims};
-use ssi_jwk::Algorithm;
+use ssi_claims_core::{
+    chrono::{DateTime, Utc},
+    ClaimsValidity, DateTimeProvider, InvalidClaims, InvalidProof, ProofValidationError,
+    ValidateClaims, Verification, VerificationParameters,
+};
+use ssi_jwk::{Algorithm, JWK};
 use ssi_jws::{JwsPayload, ValidateJwsHeader};
-use ssi_jwt::{Claim, ExpirationTime, IssuedAt, Nonce, NotBefore};
+use ssi_jwt::{Claim, ExpirationTime, IssuedAt, Nonce, NotBefore, NumericDate};
 
 use crate::{SdAlg, SdJwt};
 
@@ -27,9 +31,11 @@ pub struct KbJwtPayload<T = serde_json::Map<String, serde_json::Value>> {
     pub sd_hash: SdHash,
 
     /// Expiration date.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub exp: Option<ExpirationTime>,
 
     /// Validity start date.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nbf: Option<NotBefore>,
 
     /// Other claims.
@@ -49,6 +55,79 @@ impl KbJwtPayload {
             nbf: None,
             claims: Default::default(),
         }
+    }
+}
+
+/// Values that the verifier expects in the KB-JWT of a presentation.
+#[derive(Debug, Clone, Copy)]
+pub struct ExpectedKeyBinding<'a> {
+    /// Identifier of this verifier, as defined by the presentation protocol.
+    ///
+    /// In OID4VP this is the Client Identifier, or the Origin prefixed with
+    /// `origin:` over the Digital Credentials API.
+    pub aud: &'a str,
+
+    /// Nonce that the verifier sent in its request for this presentation.
+    pub nonce: &'a str,
+
+    /// Maximum time between the `iat` claim of the KB-JWT and now.
+    ///
+    /// A KB-JWT with an `iat` in the future is always rejected.
+    pub max_age: Duration,
+}
+
+impl KbJwtPayload {
+    fn check_binding(
+        &self,
+        expected: &ExpectedKeyBinding,
+        sd_alg: SdAlg,
+        sd_jwt: &SdJwt,
+        now: DateTime<Utc>,
+    ) -> ClaimsValidity {
+        if self.aud != expected.aud {
+            return Err(InvalidClaims::other("KB-JWT `aud` mismatch"));
+        }
+
+        if self.nonce.0 != expected.nonce {
+            return Err(InvalidClaims::other("KB-JWT `nonce` mismatch"));
+        }
+
+        let age = NumericDate::from(now).as_seconds() - self.iat.0.as_seconds();
+        if age < 0.0 {
+            return Err(InvalidClaims::other("KB-JWT `iat` is in the future"));
+        }
+
+        if age > expected.max_age.as_secs_f64() {
+            return Err(InvalidClaims::other("KB-JWT `iat` is too old"));
+        }
+
+        if !self.sd_hash.verify(sd_alg, sd_jwt) {
+            return Err(InvalidClaims::other("KB-JWT `sd_hash` mismatch"));
+        }
+
+        Ok(())
+    }
+}
+
+impl SdJwt {
+    pub(crate) async fn verify_kb(
+        &self,
+        holder_jwk: &JWK,
+        sd_alg: SdAlg,
+        expected: &ExpectedKeyBinding<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<Verification, ProofValidationError> {
+        let Some(kb_jwt) = self.decode_kb().map_err(ProofValidationError::input_data)? else {
+            return Ok(Err(InvalidProof::Missing.into()));
+        };
+
+        let payload = &kb_jwt.signing_bytes.payload;
+        if let Err(e) = payload.check_binding(expected, sd_alg, self, now) {
+            return Ok(Err(e.into()));
+        }
+
+        let params = VerificationParameters::from_resolver(holder_jwk).with_date_time(now);
+        kb_jwt.verify(params).await
     }
 }
 
@@ -120,17 +199,35 @@ impl Claim for SdHash {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::LazyLock;
+    use std::{sync::LazyLock, time::Duration};
 
     use serde::Deserialize;
     use serde_json::json;
-    use ssi_claims_core::{ValidateClaims, VerificationParameters};
+    use ssi_claims_core::{chrono::DateTime, ValidateClaims, VerificationParameters};
     use ssi_core::JsonPointerBuf;
     use ssi_jwk::JWK;
     use ssi_jws::JwsPayload;
     use ssi_jwt::{ClaimSet, JWTClaims};
 
-    use crate::{sd_jwt, ConcealJwtClaims, KbJwtPayload, SdAlg, SdJwt};
+    use crate::{sd_jwt, ConcealJwtClaims, ExpectedKeyBinding, KbJwtPayload, SdAlg, SdJwt};
+
+    #[async_std::test]
+    async fn decode_reveal_verify_kb_rfc_example() {
+        let now = DateTime::from_timestamp(1748537244 + 10, 0).unwrap();
+        let params = VerificationParameters::from_resolver(&*JWK).with_date_time(now);
+        let expected = ExpectedKeyBinding {
+            aud: "https://verifier.example.org",
+            nonce: "1234567890",
+            max_age: Duration::from_secs(300),
+        };
+
+        let result = SD_JWT_KB
+            .decode_reveal_verify_kb::<ExampleClaims, _>(params, expected)
+            .await
+            .unwrap();
+
+        assert_eq!(result.map(|_| ()), Ok(()));
+    }
 
     #[async_std::test]
     async fn kb_sign() {
@@ -225,6 +322,50 @@ mod tests {
             .await
             .expect("KB-JWT verification failed")
             .expect("invalid KB-JWT signature");
+    }
+
+    #[test]
+    fn kb_payload_omits_absent_exp_and_nbf() {
+        let payload = KbJwtPayload::new(
+            "https://verifier.example.org".to_owned(),
+            "1234567890".to_owned(),
+            SdAlg::Sha256,
+            SD_JWT_KB,
+        );
+
+        let json = serde_json::to_value(&payload).unwrap();
+        let object = json.as_object().unwrap();
+        assert!(!object.contains_key("exp"), "{json}");
+        assert!(!object.contains_key("nbf"), "{json}");
+
+        let mut keys: Vec<_> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["aud", "iat", "nonce", "sd_hash"]);
+
+        // An absent `exp`/`nbf` still parses.
+        let parsed: KbJwtPayload = serde_json::from_value(json).unwrap();
+        assert!(parsed.exp.is_none());
+        assert!(parsed.nbf.is_none());
+    }
+
+    #[test]
+    fn kb_payload_keeps_present_exp_and_nbf() {
+        let mut payload = KbJwtPayload::new(
+            "https://verifier.example.org".to_owned(),
+            "1234567890".to_owned(),
+            SdAlg::Sha256,
+            SD_JWT_KB,
+        );
+        payload.exp = Some(ssi_jwt::ExpirationTime("1746881356".parse().unwrap()));
+        payload.nbf = Some(ssi_jwt::NotBefore("1746877756".parse().unwrap()));
+
+        let json = serde_json::to_value(&payload).unwrap();
+        assert_eq!(json["exp"], json!(1746881356), "{json}");
+        assert_eq!(json["nbf"], json!(1746877756), "{json}");
+
+        let parsed: KbJwtPayload = serde_json::from_value(json).unwrap();
+        assert_eq!(parsed.exp, payload.exp);
+        assert_eq!(parsed.nbf, payload.nbf);
     }
 
     static JWK: LazyLock<JWK> = LazyLock::new(|| {
