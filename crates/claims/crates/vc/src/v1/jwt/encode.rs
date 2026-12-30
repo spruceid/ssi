@@ -35,19 +35,11 @@ pub fn encode_jwt_vc_claims<T: Serialize>(
         .into_object()
         .ok_or(JwtVcEncodeError::ExpectedJsonObject)?;
     let mut claims = RegisteredClaims::default();
+    let properties = super::ValidityProperties::of(&credential);
 
-    if let Some(date_value) =
-        take_object_property(&mut credential, "credentialSubject", "expirationDate")
-    {
-        match date_value.into_string() {
-            Some(date_value) => {
-                let date_value: xsd_types::DateTime = date_value
-                    .parse()
-                    .map_err(|_| JwtVcEncodeError::InvalidDateValue)?;
-                claims.set(ssi_jwt::ExpirationTime(date_value.earliest().into()));
-            }
-            None => return Err(JwtVcEncodeError::InvalidDateValue),
-        }
+    if let Some(entry) = credential.remove(properties.end).next() {
+        let date_value = parse_date_value(entry.value)?;
+        claims.set(ssi_jwt::ExpirationTime(date_value.earliest().into()));
     }
 
     if let Some(issuer_entry) = credential.remove("issuer").next() {
@@ -59,16 +51,9 @@ pub fn encode_jwt_vc_claims<T: Serialize>(
         }
     }
 
-    if let Some(issuance_date_entry) = credential.remove("issuanceDate").next() {
-        match issuance_date_entry.value.into_string() {
-            Some(issuance_date_value) => {
-                let issuance_date_value: xsd_types::DateTime = issuance_date_value
-                    .parse()
-                    .map_err(|_| JwtVcEncodeError::InvalidDateValue)?;
-                claims.set(ssi_jwt::NotBefore(issuance_date_value.latest().into()));
-            }
-            None => return Err(JwtVcEncodeError::InvalidDateValue),
-        }
+    if let Some(entry) = credential.remove(properties.start).next() {
+        let date_value = parse_date_value(entry.value)?;
+        claims.set(ssi_jwt::NotBefore(date_value.latest().into()));
     }
 
     if let Some(subject_value) =
@@ -167,18 +152,11 @@ pub fn encode_jwt_vp_claims<T: Serialize>(
     Ok(claims)
 }
 
-fn take_object_property(
-    source: &mut json_syntax::Object,
-    object: &str,
-    prop: &str,
-) -> Option<json_syntax::Value> {
-    source
-        .get_mut(object)
-        .next()?
-        .as_object_mut()?
-        .remove(prop)
-        .next()
-        .map(json_syntax::object::Entry::into_value)
+fn parse_date_value(value: json_syntax::Value) -> Result<xsd_types::DateTime, JwtVcEncodeError> {
+    value
+        .into_string()
+        .and_then(|s| s.parse().ok())
+        .ok_or(JwtVcEncodeError::InvalidDateValue)
 }
 
 fn take_value_or_object_property(

@@ -735,6 +735,9 @@ pub fn verify_bytes_warnable(
         #[cfg(any(feature = "ring", feature = "ed25519"))]
         JWKParams::OKP(okp) => {
             use blake2::digest::{consts::U32, Digest};
+            if algorithm != Algorithm::EdDSA && algorithm != Algorithm::EdBlake2b {
+                return Err(Error::UnsupportedAlgorithm(algorithm.to_string()));
+            }
             if okp.curve != *"Ed25519" {
                 return Err(ssi_jwk::Error::CurveNotImplemented(okp.curve.to_string()).into());
             }
@@ -1220,6 +1223,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa2048_sign_verify() {
+        let key: JWK =
+            serde_json::from_str(include_str!("../../../../../tests/rsa2048-2020-08-25.json"))
+                .unwrap();
+        let data = b"asdf";
+        let sig = sign_bytes(Algorithm::RS256, data, &key).unwrap();
+        verify_bytes(Algorithm::RS256, data, &key.to_public(), &sig).unwrap();
+        verify_bytes(Algorithm::RS256, b"no", &key.to_public(), &sig).unwrap_err();
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_verify_refuses_oversized_modulus() {
+        use ssi_jwk::{Params, RSAParams};
+        for bits in [16384, 524288] {
+            let n = vec![0xff; bits / 8];
+            let key = JWK::from(Params::RSA(RSAParams::new_public(&[1, 0, 1], &n)));
+            let signature = vec![0x01; bits / 8];
+            for algorithm in [Algorithm::RS256, Algorithm::PS256] {
+                assert!(
+                    matches!(
+                        verify_bytes(algorithm, b"asdf", &key, &signature),
+                        Err(Error::Jwk(ssi_jwk::Error::InvalidKeyLength(len))) if len == bits / 8
+                    ),
+                    "{bits}-bit modulus not refused for {algorithm}"
+                );
+            }
+        }
+    }
+
+    #[test]
     #[cfg(feature = "secp256k1")]
     fn secp256k1_sign_verify() {
         let key = JWK::generate_secp256k1();
@@ -1272,6 +1307,32 @@ mod tests {
         let recovered_key = recover(Algorithm::ESKeccakKR, data, &sig).unwrap();
         verify_bytes(Algorithm::ESKeccakKR, data, &recovered_key, &sig).unwrap();
         verify_bytes(Algorithm::ESKeccakKR, data, &other_key, &sig).unwrap_err();
+    }
+
+    #[test]
+    #[cfg(feature = "ed25519")]
+    fn ed25519_rejects_other_algorithms() {
+        let key = JWK::generate_ed25519().unwrap();
+        let data = b"asdf";
+        for algorithm in [Algorithm::EdDSA, Algorithm::EdBlake2b] {
+            let sig = sign_bytes(algorithm, data, &key).unwrap();
+            verify_bytes(algorithm, data, &key, &sig).unwrap();
+        }
+
+        let sig = sign_bytes(Algorithm::EdDSA, data, &key).unwrap();
+        for algorithm in [
+            Algorithm::None,
+            Algorithm::HS256,
+            Algorithm::RS256,
+            Algorithm::ES256,
+            Algorithm::ES256K,
+        ] {
+            let result = verify_bytes(algorithm, data, &key, &sig);
+            assert!(
+                matches!(result, Err(Error::UnsupportedAlgorithm(_))),
+                "{algorithm}: {result:?}"
+            );
+        }
     }
 
     #[test]

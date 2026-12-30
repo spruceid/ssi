@@ -78,7 +78,13 @@ pub enum DecodeTezosPkError {
 }
 
 /// Parse a Tezos key string into a JWK.
+///
+/// Fails with [`DecodeTezosPkError::KeyPrefix`] if the string is shorter than its 4-character
+/// prefix or longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes (checked before decoding).
 pub fn jwk_from_tezos_key(tz_pk: &str) -> Result<JWK, DecodeTezosPkError> {
+    if tz_pk.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+        return Err(DecodeTezosPkError::KeyPrefix);
+    }
     if tz_pk.len() < 4 {
         return Err(DecodeTezosPkError::KeyPrefix);
     }
@@ -194,7 +200,18 @@ pub enum DecodeTezosSignatureError {
     Base58(#[from] bs58::decode::Error),
 }
 
+/// Decode a base58check Tezos signature (`edsig…`, `spsig…`, `p2sig…`) into its algorithm and
+/// raw 64-byte signature.
+///
+/// Input longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes is refused before decoding with
+/// [`DecodeTezosSignatureError::SignatureLength`] carrying that limit and the input length.
 pub fn decode_tzsig(sig_bs58: &str) -> Result<(Algorithm, Vec<u8>), DecodeTezosSignatureError> {
+    if sig_bs58.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+        return Err(DecodeTezosSignatureError::SignatureLength(
+            ssi_crypto::MAX_BASE58_INPUT_LEN,
+            sig_bs58.len(),
+        ));
+    }
     let tzsig = bs58::decode(&sig_bs58).with_check(None).into_vec()?;
     if tzsig.len() < 5 {
         return Err(DecodeTezosSignatureError::SignaturePrefix(
@@ -231,6 +248,45 @@ mod tests {
         // through a char boundary.
         let bad_tzk = "xx💣️";
         jwk_from_tezos_key(bad_tzk).unwrap_err();
+    }
+
+    #[test]
+    fn jwk_from_tezos_key_length_limit() {
+        jwk_from_tezos_key("edpkuxZ5AQVCeEJ9inUG3w6VFhio5KBwC22ekPLBzcvub3QY2DvJ7n").unwrap();
+
+        // At the limit, the input reaches the decoder (and fails its checksum).
+        let at_limit = format!("edpk{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 4));
+        assert!(matches!(
+            jwk_from_tezos_key(&at_limit),
+            Err(DecodeTezosPkError::B58(_))
+        ));
+
+        let over_limit = format!("edpk{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 3));
+        assert!(matches!(
+            jwk_from_tezos_key(&over_limit),
+            Err(DecodeTezosPkError::KeyPrefix)
+        ));
+    }
+
+    #[test]
+    fn decode_tzsig_length_limit() {
+        decode_tzsig("edsigtpfAeN8PqB9dpYdzDTpbCFPFuNe6Vfo4pokAQWYzFczZCjkWtfmWH3zxsse1KbxSc2NksTfoAMJzpqCAee4PQL6gydVWyy").unwrap();
+
+        // At the limit, the input reaches the decoder (and fails its checksum).
+        let at_limit = format!("edsig{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 5));
+        assert!(matches!(
+            decode_tzsig(&at_limit),
+            Err(DecodeTezosSignatureError::Base58(_))
+        ));
+
+        let over_limit = format!("edsig{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 4));
+        assert!(matches!(
+            decode_tzsig(&over_limit),
+            Err(DecodeTezosSignatureError::SignatureLength(
+                ssi_crypto::MAX_BASE58_INPUT_LEN,
+                4097
+            ))
+        ));
     }
 
     #[test]

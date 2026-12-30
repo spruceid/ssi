@@ -44,7 +44,21 @@ impl MultibaseSignature {
         }
     }
 
+    /// Decodes the proof value.
+    ///
+    /// Fails with [`ProofValidationError::InvalidSignature`] if the value is not valid
+    /// multibase, or if it uses base10, base36 or base58 (prefix `9`, `k`, `K`, `z` or `Z`) and is
+    /// longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes. Those bases are decoded by a base
+    /// conversion that takes quadratic time, so such values are refused before decoding. Other
+    /// bases (hex, base32, base64) decode in linear time and have no length limit here.
     pub fn decode(&self) -> Result<(Base, Vec<u8>), ProofValidationError> {
+        if matches!(
+            self.proof_value.as_bytes().first(),
+            Some(b'9' | b'k' | b'K' | b'z' | b'Z')
+        ) && self.proof_value.len() > ssi_crypto::MAX_BASE58_INPUT_LEN
+        {
+            return Err(ProofValidationError::InvalidSignature);
+        }
         multibase::decode(&self.proof_value).map_err(|_| ProofValidationError::InvalidSignature)
     }
 }
@@ -121,5 +135,42 @@ where
             prepared_claims.as_ref(),
             &signature_bytes,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_base58_length_limit() {
+        let signature = vec![0xab; 64];
+        let (base, decoded) = MultibaseSignature::new_base58btc(signature.clone())
+            .decode()
+            .unwrap();
+        assert_eq!(base, Base::Base58Btc);
+        assert_eq!(decoded, signature);
+
+        let proof_value = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN - 1));
+        let (_, decoded) = MultibaseSignature { proof_value }.decode().unwrap();
+        assert_eq!(decoded, vec![0; ssi_crypto::MAX_BASE58_INPUT_LEN - 1]);
+
+        // base10, base36 and base58: every base decoded by a quadratic base conversion.
+        for prefix in ["9", "k", "K", "z", "Z"] {
+            let proof_value = format!("{prefix}{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
+            assert_eq!(proof_value.len(), ssi_crypto::MAX_BASE58_INPUT_LEN + 1);
+            assert!(matches!(
+                MultibaseSignature { proof_value }.decode(),
+                Err(ProofValidationError::InvalidSignature)
+            ));
+        }
+    }
+
+    #[test]
+    fn decode_long_base64url() {
+        let signature = vec![0xab; 3 * ssi_crypto::MAX_BASE58_INPUT_LEN];
+        let encoded = MultibaseSignature::new(signature.clone(), Base::Base64Url);
+        assert!(encoded.proof_value.len() > ssi_crypto::MAX_BASE58_INPUT_LEN);
+        assert_eq!(encoded.decode().unwrap().1, signature);
     }
 }
