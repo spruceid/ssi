@@ -85,6 +85,9 @@ pub mod algorithm;
 mod sign1;
 pub use sign1::*;
 
+mod critical;
+pub use critical::*;
+
 /// COSE payload.
 ///
 /// This trait defines how a custom type can be encoded and signed using COSE.

@@ -177,8 +177,31 @@ impl JwsSlice {
     }
 
     /// Decodes the entire JWS.
+    ///
+    /// Fails with [`DecodeError::Critical`] if the `crit` header parameter
+    /// lists anything but the extensions in
+    /// [`UNDERSTOOD_CRITICAL_EXTENSIONS`](crate::UNDERSTOOD_CRITICAL_EXTENSIONS),
+    /// or breaks another rule of [`Header::check_critical`].
+    /// Use [`Self::decode_with_extensions`] to accept more extensions.
     pub fn decode(&'_ self) -> Result<DecodedJws<'_, Cow<'_, [u8]>>, DecodeError> {
+        self.decode_with_extensions(&[])
+    }
+
+    /// Decodes the entire JWS, accepting the given extension header
+    /// parameters in `crit`.
+    ///
+    /// `extensions` names the header parameters the caller understands and
+    /// processes itself, in addition to those this crate processes (see
+    /// [`Header::check_critical`]). The caller is responsible for acting on
+    /// them, for instance in [`ValidateJwsHeader`](crate::ValidateJwsHeader).
+    pub fn decode_with_extensions(
+        &'_ self,
+        extensions: &[&str],
+    ) -> Result<DecodedJws<'_, Cow<'_, [u8]>>, DecodeError> {
         let header = self.decode_header().map_err(DecodeError::Header)?;
+        header
+            .check_critical(extensions)
+            .map_err(DecodeError::Critical)?;
         let payload = self.decode_payload(&header).map_err(DecodeError::Payload)?;
         let signature = self.decode_signature().map_err(DecodeError::Signature)?;
         let signing_bytes = self.signing_bytes();
@@ -206,6 +229,9 @@ impl JwsSlice {
     }
 
     /// Verify the JWS signature.
+    ///
+    /// The JWS is decoded with [`Self::decode`] first; a JWS that does not
+    /// decode is a [`ProofValidationError::InvalidInputData`] error.
     ///
     /// This will only check the signature and not the validity of the decoded
     /// payload. For instance if the payload is a set of JWT claims, those
@@ -238,7 +264,27 @@ impl JwsSlice {
         V: ResolverProvider,
         V::Resolver: JWKResolver,
     {
-        let jws = self.decode().unwrap();
+        self.verify_with_extensions(params, &[]).await
+    }
+
+    /// Verify the JWS signature, accepting the given extension header
+    /// parameters in `crit`.
+    ///
+    /// Same as [`Self::verify`], but decodes with
+    /// [`Self::decode_with_extensions`]. The caller is responsible for
+    /// processing the listed header parameters.
+    pub async fn verify_with_extensions<V>(
+        &self,
+        params: V,
+        extensions: &[&str],
+    ) -> Result<Verification, ProofValidationError>
+    where
+        V: ResolverProvider,
+        V::Resolver: JWKResolver,
+    {
+        let jws = self
+            .decode_with_extensions(extensions)
+            .map_err(ProofValidationError::input_data)?;
         jws.verify(params).await
     }
 }

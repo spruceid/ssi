@@ -1,6 +1,6 @@
 use ssi_claims_core::SignatureError;
 
-use crate::InvalidHeader;
+use crate::{CriticalHeaderError, InvalidHeader};
 
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
@@ -57,6 +57,15 @@ impl From<InvalidHeader> for Error {
         match value {
             InvalidHeader::Base64(e) => Self::Base64(e),
             InvalidHeader::Json(e) => Self::Json(e),
+        }
+    }
+}
+
+impl From<CriticalHeaderError> for Error {
+    fn from(value: CriticalHeaderError) -> Self {
+        match value {
+            CriticalHeaderError::Unknown(_) => Self::UnknownCriticalHeader,
+            _ => Self::InvalidCriticalHeader,
         }
     }
 }

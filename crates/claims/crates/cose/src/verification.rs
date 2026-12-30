@@ -1,7 +1,7 @@
-use coset::{CoseKey, Header, ProtectedHeader};
+use coset::{CoseKey, Header, Label, ProtectedHeader};
 use ssi_claims_core::{
-    ClaimsValidity, InvalidProof, ProofValidationError, ProofValidity, ResolverProvider,
-    ValidateClaims, ValidateProof, VerifiableClaims, Verification,
+    ClaimsValidity, InvalidClaims, InvalidProof, ProofValidationError, ProofValidity,
+    ResolverProvider, ValidateClaims, ValidateProof, VerifiableClaims, Verification,
 };
 use ssi_crypto::VerificationError;
 
@@ -35,7 +35,24 @@ impl<T> VerifiableClaims for DecodedCoseSign1<T> {
     }
 }
 
+/// Header validation for a `COSE_Sign1` payload type.
+///
+/// Verification calls these methods on the payload before checking the
+/// signature.
 pub trait ValidateCoseHeader<P> {
+    /// Header labels, beyond
+    /// [`UNDERSTOOD_CRITICAL_LABELS`](crate::UNDERSTOOD_CRITICAL_LABELS), that
+    /// this payload type understands.
+    ///
+    /// Verification refuses a `COSE_Sign1` object whose `crit` header
+    /// parameter lists any other label (see
+    /// [`UnsignedCoseSign1::check_critical`]). An implementation that lists a
+    /// label here must process that header parameter, typically in
+    /// [`Self::validate_cose_headers`].
+    fn critical_header_extensions(&self, _params: &P) -> Vec<Label> {
+        Vec::new()
+    }
+
     fn validate_cose_headers(
         &self,
         _params: &P,
@@ -53,6 +70,8 @@ where
     T: ValidateClaims<E, CoseSignatureBytes> + ValidateCoseHeader<E>,
 {
     fn validate_claims(&self, params: &E, signature: &CoseSignatureBytes) -> ClaimsValidity {
+        self.check_critical(&self.payload.critical_header_extensions(params))
+            .map_err(InvalidClaims::other)?;
         self.payload
             .validate_cose_headers(params, &self.protected, &self.unprotected)?;
         self.payload.validate_claims(params, signature)
