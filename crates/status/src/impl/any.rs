@@ -198,7 +198,7 @@ where
         options: FromBytesOptions,
     ) -> Result<Self, Self::Error> {
         match media_type {
-            "application/json" | "application/jwt" | "application/cbor" | "application/cwt" => {
+            "application/json" | "application/jwt" => {
                 token_status_list::AnyStatusListEntrySet::from_bytes_with(
                     bytes, media_type, params, options,
                 )
@@ -270,6 +270,35 @@ impl StatusMapEntry for AnyStatusMapEntryRef<'_> {
         match self {
             Self::BitstringStatusList(e) => e.status_size().map(Into::into),
             Self::TokenStatusList(e) => e.status_size().map(Into::into),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ssi_claims_core::VerificationParameters;
+    use ssi_dids::{VerificationMethodDIDResolver, DIDJWK};
+    use ssi_verification_methods::AnyMethod;
+
+    use super::{AnyEntrySet, EntrySetFromBytesError};
+    use crate::FromBytes;
+
+    #[tokio::test]
+    async fn entry_set_rejects_unsupported_media_type() {
+        let params = VerificationParameters::from_resolver(VerificationMethodDIDResolver::<
+            _,
+            AnyMethod,
+        >::new(DIDJWK));
+
+        for media_type in ["application/cbor", "application/cwt", "text/plain"] {
+            let result = AnyEntrySet::from_bytes(&[0xa0], media_type, &params).await;
+            assert!(
+                matches!(
+                    result,
+                    Err(EntrySetFromBytesError::UnexpectedMediaType(t)) if t == media_type
+                ),
+                "media type `{media_type}`"
+            );
         }
     }
 }
