@@ -26,6 +26,9 @@ pub enum GroupError {
 
     #[error(transparent)]
     Select(#[from] SelectError),
+
+    #[error(transparent)]
+    Canonicalization(#[from] ssi_rdf::urdna2015::TooComplex),
 }
 
 /// Canonicalize and group.
@@ -59,7 +62,7 @@ where
     .await?;
 
     let (quads, label_map) =
-        label_replacement_canonicalize_nquads(label_map_factory_function, &deskolemized_quads);
+        label_replacement_canonicalize_nquads(label_map_factory_function, &deskolemized_quads)?;
 
     let mut selection = HashMap::new();
     for (name, pointers) in group_definitions {

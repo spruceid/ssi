@@ -1,10 +1,12 @@
 //! URDNA2015 canonicalization algorithm implementation.
+//!
+//! Canonicalization is bounded by [`Limits`]: RDFC-1.0 requires implementations
+//! to stop with an error on datasets that are too complex to canonicalize
+//! (<https://www.w3.org/TR/rdf-canon/#canon-algo-algo>,
+//! <https://www.w3.org/TR/rdf-canon/#dataset-poisoning>).
 use std::collections::BTreeMap as Map;
 use std::collections::HashSet;
 use std::fmt;
-
-#[derive(Debug)]
-pub struct MissingChosenIssuer;
 
 use indexmap::IndexMap;
 use rdf_types::BlankId;
@@ -16,6 +18,129 @@ use rdf_types::LexicalQuadRef;
 use ssi_crypto::hashes::sha256::sha256;
 
 use crate::{IntoNQuads, NQuadsStatement};
+
+/// Bounds on the work done by one canonicalization.
+///
+/// Work is counted in units: one per call to [`hash_n_degree_quads`] and one per
+/// quad mentioning the blank node it hashes, plus, for every permutation it
+/// tries, one per related blank node and one per identifier in the temporary
+/// issuer it copies (the copy dominates the cost of a permutation once many
+/// identifiers have been issued).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// Maximum number of work units for one canonicalization.
+    pub max_work: u64,
+
+    /// Maximum nesting of recursive [`hash_n_degree_quads`] calls.
+    ///
+    /// Bounds stack usage independently of `max_work`.
+    pub max_depth: usize,
+}
+
+impl Limits {
+    /// Default limits.
+    ///
+    /// Every RDFC-1.0 / URDNA2015 conformance test that is expected to succeed
+    /// fits with ample margin, and so do credentials with many repeated
+    /// structures; exhausting the work budget takes a fraction of a second.
+    pub const DEFAULT: Self = Self {
+        max_work: DEFAULT_MAX_WORK,
+        max_depth: DEFAULT_MAX_DEPTH,
+    };
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+const DEFAULT_MAX_WORK: u64 = 100_000;
+const DEFAULT_MAX_DEPTH: usize = 64;
+
+/// The dataset is too complex to canonicalize within the given [`Limits`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TooComplex {
+    /// More than `max_work` work units would be needed.
+    Work { max_work: u64 },
+
+    /// Hash N-Degree Quads would recurse deeper than `max_depth`.
+    Depth { max_depth: usize },
+}
+
+impl fmt::Display for TooComplex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Work { max_work } => write!(
+                f,
+                "RDF dataset too complex to canonicalize: more than {max_work} work units needed"
+            ),
+            Self::Depth { max_depth } => write!(
+                f,
+                "RDF dataset too complex to canonicalize: blank node recursion deeper than {max_depth}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for TooComplex {}
+
+/// Work spent so far by one canonicalization, checked against its [`Limits`].
+#[derive(Debug, Clone)]
+pub struct WorkBudget {
+    limits: Limits,
+    work: u64,
+    depth: usize,
+}
+
+impl WorkBudget {
+    pub fn new(limits: Limits) -> Self {
+        Self {
+            limits,
+            work: 0,
+            depth: 0,
+        }
+    }
+
+    /// Work units spent so far.
+    pub fn work(&self) -> u64 {
+        self.work
+    }
+
+    fn ensure_affordable(&self, units: u64) -> Result<(), TooComplex> {
+        if self.work.saturating_add(units) > self.limits.max_work {
+            Err(TooComplex::Work {
+                max_work: self.limits.max_work,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn spend(&mut self, units: usize) -> Result<(), TooComplex> {
+        self.work = self.work.saturating_add(units as u64);
+        if self.work > self.limits.max_work {
+            Err(TooComplex::Work {
+                max_work: self.limits.max_work,
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Lower bound of the work units needed to try every permutation of `n`
+/// items: `n! * n`, saturating.
+fn permutations_cost(n: usize) -> u64 {
+    (2..=n as u64).fold(n as u64, |cost, k| cost.saturating_mul(k))
+}
+
+impl Default for WorkBudget {
+    fn default() -> Self {
+        Self::new(Limits::DEFAULT)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BlankIdPosition {
@@ -101,6 +226,8 @@ pub struct NormalizationState<'a> {
     pub blank_node_to_quads: Map<&'a BlankId, Vec<LexicalQuadRef<'a>>>,
     pub hash_to_blank_nodes: Map<String, Vec<&'a BlankId>>,
     pub canonical_issuer: IdentifierIssuer,
+    /// Hash First Degree Quads results, which depend only on the dataset.
+    pub first_degree_hashes: Map<BlankIdBuf, String>,
 }
 
 /// <https://www.w3.org/TR/rdf-canon/#dfn-identifier-issuer>  
@@ -142,10 +269,18 @@ fn digest_to_lowerhex(digest: &[u8]) -> String {
 }
 
 /// <https://www.w3.org/TR/rdf-canon/#hash-1d-quads>
+///
+/// Each blank node's hash is computed once and kept in `normalization_state`.
 pub fn hash_first_degree_quads(
     normalization_state: &mut NormalizationState,
     reference_blank_node_identifier: &BlankId,
 ) -> String {
+    if let Some(hash) = normalization_state
+        .first_degree_hashes
+        .get(reference_blank_node_identifier)
+    {
+        return hash.clone();
+    }
     // https://www.w3.org/TR/rdf-canon/#algorithm-1
     // 1
     let mut nquads: Vec<String> = Vec::new();
@@ -161,11 +296,15 @@ pub fn hash_first_degree_quads(
             // 3.1.1
             for label in quad.blank_node_components_mut() {
                 // 3.1.1.1
-                *label = if label == reference_blank_node_identifier {
-                    BlankIdBuf::from_suffix("a").unwrap()
+                let suffix = if label == reference_blank_node_identifier {
+                    "a"
                 } else {
-                    BlankIdBuf::from_suffix("z").unwrap()
+                    "z"
                 };
+                // A one-letter suffix is always a valid blank node label.
+                #[allow(clippy::unwrap_used)]
+                let placeholder = BlankIdBuf::from_suffix(suffix).unwrap();
+                *label = placeholder;
             }
             let nquad = NQuadsStatement(&quad).to_string();
             nquads.push(nquad);
@@ -176,22 +315,44 @@ pub fn hash_first_degree_quads(
     // 5
     let joined_nquads = nquads.join("");
     let nquads_digest = sha256(joined_nquads.as_bytes());
-    digest_to_lowerhex(&nquads_digest)
+    let hash = digest_to_lowerhex(&nquads_digest);
+    normalization_state
+        .first_degree_hashes
+        .insert(reference_blank_node_identifier.to_owned(), hash.clone());
+    hash
 }
 
+/// Canonicalizes `quads` with the default [`Limits`].
+///
 /// <https://www.w3.org/TR/rdf-canon/>
 pub fn normalize<'a, Q: IntoIterator<Item = LexicalQuadRef<'a>>>(
     quads: Q,
-) -> NormalizedQuads<'a, Q::IntoIter>
+) -> Result<NormalizedQuads<'a, Q::IntoIter>, TooComplex>
 where
     Q::IntoIter: Clone,
 {
+    normalize_with(quads, Limits::DEFAULT)
+}
+
+/// Canonicalizes `quads`, failing with [`TooComplex`] instead of exceeding
+/// `limits`.
+///
+/// <https://www.w3.org/TR/rdf-canon/>
+pub fn normalize_with<'a, Q: IntoIterator<Item = LexicalQuadRef<'a>>>(
+    quads: Q,
+    limits: Limits,
+) -> Result<NormalizedQuads<'a, Q::IntoIter>, TooComplex>
+where
+    Q::IntoIter: Clone,
+{
+    let mut budget = WorkBudget::new(limits);
     // https://www.w3.org/TR/rdf-canon/#algorithm
     // 1
     let mut normalization_state = NormalizationState {
         blank_node_to_quads: Map::new(),
         hash_to_blank_nodes: Map::new(),
         canonical_issuer: IdentifierIssuer::new("_:c14n".to_string()),
+        first_degree_hashes: Map::new(),
     };
     // 2
     let quads = quads.into_iter();
@@ -275,14 +436,12 @@ where
                 // 6.2.3
                 issue_identifier(&mut temporary_issuer, identifier);
                 // 6.2.4
-                hash_path_list.push(
-                    hash_n_degree_quads(
-                        &mut normalization_state,
-                        identifier,
-                        &mut temporary_issuer,
-                    )
-                    .unwrap(),
-                );
+                hash_path_list.push(hash_n_degree_quads(
+                    &mut normalization_state,
+                    identifier,
+                    &mut temporary_issuer,
+                    &mut budget,
+                )?);
             }
             // 6.3
             hash_path_list.sort_by(|a, b| a.hash.cmp(&b.hash));
@@ -299,10 +458,10 @@ where
         }
     }
     // 7
-    NormalizedQuads {
+    Ok(NormalizedQuads {
         quads,
         normalization_state,
-    }
+    })
 }
 
 pub struct NormalizedQuads<'a, Q> {
@@ -335,6 +494,9 @@ impl<'a, Q: Iterator<Item = LexicalQuadRef<'a>>> Iterator for NormalizedQuads<'a
             // 7.1
             let mut quad_copy = quad.into_owned();
             for label in quad_copy.blank_node_components_mut() {
+                // `normalize_with` issues a canonical identifier to every
+                // blank node of the dataset before returning.
+                #[allow(clippy::unwrap_used)]
                 let canonical_identifier = self
                     .normalization_state
                     .canonical_issuer
@@ -359,6 +521,9 @@ pub fn issue_identifier(
         return id.to_owned();
     }
     // 2
+    // The prefixes used here (`_:c14n`, `_:b`) followed by digits are valid
+    // blank node labels.
+    #[allow(clippy::unwrap_used)]
     let issued_identifier = BlankIdBuf::new(
         identifier_issuer.identifier_prefix.to_owned()
             + &identifier_issuer.identifier_counter.to_string(),
@@ -375,11 +540,32 @@ pub fn issue_identifier(
 }
 
 /// <https://www.w3.org/TR/rdf-canon/#hash-n-degree-quads>
+///
+/// Fails with [`TooComplex`] once `budget` is exhausted.
 pub fn hash_n_degree_quads(
     normalization_state: &mut NormalizationState,
     identifier: &BlankId,
     issuer: &mut IdentifierIssuer,
-) -> Result<HashNDegreeQuadsOutput, MissingChosenIssuer> {
+    budget: &mut WorkBudget,
+) -> Result<HashNDegreeQuadsOutput, TooComplex> {
+    if budget.depth >= budget.limits.max_depth {
+        return Err(TooComplex::Depth {
+            max_depth: budget.limits.max_depth,
+        });
+    }
+    budget.spend(1)?;
+    budget.depth += 1;
+    let result = hash_n_degree_quads_step(normalization_state, identifier, issuer, budget);
+    budget.depth -= 1;
+    result
+}
+
+fn hash_n_degree_quads_step(
+    normalization_state: &mut NormalizationState,
+    identifier: &BlankId,
+    issuer: &mut IdentifierIssuer,
+    budget: &mut WorkBudget,
+) -> Result<HashNDegreeQuadsOutput, TooComplex> {
     let mut issuer = issuer;
     // https://www.w3.org/TR/rdf-canon/#algorithm-3
     let mut issuer_tmp: IdentifierIssuer;
@@ -392,6 +578,7 @@ pub fn hash_n_degree_quads(
         // Clone to prevent multiple mutable borrows of normalization state
         .cloned()
     {
+        budget.spend(quads.len())?;
         // 3
         for quad in quads {
             // 3.1
@@ -427,7 +614,15 @@ pub fn hash_n_degree_quads(
         // 5.3
         let mut chosen_issuer = None;
         // 5.4
-        for permutation in combination::permutate::from_vec(&blank_node_list) {
+        // Every permutation is tried and costs at least its length: give up
+        // before starting if that alone exceeds the budget.
+        budget.ensure_affordable(permutations_cost(blank_node_list.len()))?;
+        let mut permutations = Permutations::new(blank_node_list.len());
+        'permutations: while let Some(order) = permutations.next_order() {
+            budget.spend(order.len() + issuer.issued_identifiers.len())?;
+            let permutation = order
+                .iter()
+                .filter_map(|&i| blank_node_list.get(i).copied());
             // 5.4.1
             let mut issuer_copy = issuer.clone();
             // 5.4.2
@@ -454,13 +649,14 @@ pub fn hash_n_degree_quads(
                 // 5.4.4.3
                 if !chosen_path.is_empty() && path.len() >= chosen_path.len() && path > chosen_path
                 {
-                    continue;
+                    continue 'permutations;
                 }
             }
             // 5.4.5
             for related in recursion_list {
                 // 5.4.5.1
-                let result = hash_n_degree_quads(normalization_state, &related, &mut issuer_copy)?;
+                let result =
+                    hash_n_degree_quads(normalization_state, &related, &mut issuer_copy, budget)?;
                 // 5.4.5.2
                 path.push_str(&issue_identifier(&mut issuer_copy, &related));
                 // 5.4.5.3
@@ -472,7 +668,7 @@ pub fn hash_n_degree_quads(
                 // 5.4.5.5
                 if !chosen_path.is_empty() && path.len() >= chosen_path.len() && path > chosen_path
                 {
-                    continue;
+                    continue 'permutations;
                 }
             }
             // 5.4.6
@@ -484,11 +680,11 @@ pub fn hash_n_degree_quads(
         // 5.5
         data_to_hash.push_str(&chosen_path);
         // 5.6
-        issuer_tmp = match chosen_issuer {
-            Some(issuer) => issuer,
-            None => return Err(MissingChosenIssuer),
-        };
-        issuer = &mut issuer_tmp;
+        // The first permutation is never skipped, so an issuer is always chosen.
+        if let Some(chosen) = chosen_issuer {
+            issuer_tmp = chosen;
+            issuer = &mut issuer_tmp;
+        }
     }
     // 6
     let digest = sha256(data_to_hash.as_bytes());
@@ -497,6 +693,76 @@ pub fn hash_n_degree_quads(
         hash,
         issuer: issuer.to_owned(),
     })
+}
+
+/// Index orders of a list of `n` items, produced one at a time.
+///
+/// Yields every permutation exactly once, in the order of
+/// `combination::permutate`: the permutations of the first `n - 1` items in
+/// their own order, each followed by item `n - 1` inserted at every position
+/// from first to last, with `[0, 1]` before `[1, 0]` for two items.
+/// When several permutations give the same path, the first one wins, so the
+/// order decides the issued identifiers (and selective disclosure label maps);
+/// it must stay the same across ssi versions.
+struct Permutations {
+    n: usize,
+    /// `insert_at[m]` is where item `m` is inserted (`0..=m`), for `m >= 2`.
+    insert_at: Vec<usize>,
+    /// For two or more items: whether item 1 goes before item 0.
+    swapped: bool,
+    order: Vec<usize>,
+    done: bool,
+}
+
+impl Permutations {
+    fn new(n: usize) -> Self {
+        Self {
+            n,
+            insert_at: vec![0; n.max(2)],
+            swapped: false,
+            order: Vec::with_capacity(n),
+            done: false,
+        }
+    }
+
+    fn next_order(&mut self) -> Option<&[usize]> {
+        if self.done {
+            return None;
+        }
+        self.order.clear();
+        if self.n <= 1 {
+            self.order.extend(0..self.n);
+        } else {
+            if self.swapped {
+                self.order.extend([1, 0]);
+            } else {
+                self.order.extend([0, 1]);
+            }
+            for m in 2..self.n {
+                self.order.insert(self.insert_at[m], m);
+            }
+        }
+        self.advance();
+        Some(&self.order)
+    }
+
+    /// Moves to the next permutation: the last item's position changes fastest.
+    fn advance(&mut self) {
+        let mut m = self.n;
+        while m > 2 {
+            m -= 1;
+            if self.insert_at[m] < m {
+                self.insert_at[m] += 1;
+                return;
+            }
+            self.insert_at[m] = 0;
+        }
+        if self.n >= 2 && !self.swapped {
+            self.swapped = true;
+        } else {
+            self.done = true;
+        }
+    }
 }
 
 /// <https://www.w3.org/TR/rdf-canon/#hash-related-blank-node>
@@ -542,6 +808,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn permutations_keep_the_order_of_combination() {
+        for n in 0..=7 {
+            let mut permutations = Permutations::new(n);
+            let mut orders = Vec::new();
+            while let Some(order) = permutations.next_order() {
+                orders.push(order.to_vec());
+            }
+            let expected = if n == 0 {
+                vec![vec![]]
+            } else {
+                combination::permutate::index(n)
+            };
+            assert_eq!(orders, expected, "n = {n}");
+        }
+    }
+
+    #[test]
     /// <https://json-ld.github.io/rdf-dataset-canonicalization/tests/>
     fn normalization_test_suite() {
         use std::fs::{self};
@@ -581,6 +864,7 @@ mod tests {
                     .iter()
                     .map(LexicalQuad::as_lexical_quad_ref),
             )
+            .unwrap()
             .into_nquads();
             if normalized == expected_str {
                 passed += 1;

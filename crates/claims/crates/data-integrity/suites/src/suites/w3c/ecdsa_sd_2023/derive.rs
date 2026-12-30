@@ -31,6 +31,9 @@ pub enum DeriveError {
     #[error(transparent)]
     Group(#[from] GroupError),
 
+    #[error(transparent)]
+    Canonicalization(#[from] ssi_rdf::urdna2015::TooComplex),
+
     #[error("dangling JSON pointer")]
     DanglingJsonPointer,
 }
@@ -181,7 +184,7 @@ where
             .deskolemized_quads
             .iter()
             .map(Quad::as_lexical_quad_ref),
-    );
+    )?;
     let canonical_id_map = normalizer.into_substitution();
 
     let mut verifier_label_map = HashMap::new();

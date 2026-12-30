@@ -6,6 +6,16 @@ use rdf_types::{
     Interpretation, InterpretationMut, Vocabulary,
 };
 
+/// Error returned when canonicalizing linked data.
+#[derive(Debug, thiserror::Error)]
+pub enum CanonicalizeError {
+    #[error(transparent)]
+    IntoQuads(#[from] linked_data::IntoQuadsError),
+
+    #[error(transparent)]
+    TooComplex(#[from] crate::urdna2015::TooComplex),
+}
+
 pub trait AnyLdEnvironment {
     type Vocabulary;
 
@@ -40,7 +50,7 @@ pub trait AnyLdEnvironment {
     fn canonical_quads_of<T: LinkedData<Self::Interpretation, Self::Vocabulary>>(
         &mut self,
         input: &T,
-    ) -> Result<Vec<rdf_types::LexicalQuad>, linked_data::IntoQuadsError>
+    ) -> Result<Vec<rdf_types::LexicalQuad>, CanonicalizeError>
     where
         Self::Vocabulary: Vocabulary,
         Self::Interpretation: InterpretationMut<Self::Vocabulary>
@@ -52,7 +62,7 @@ pub trait AnyLdEnvironment {
     {
         let quads = self.quads_of(input)?;
         Ok(
-            crate::urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref()))
+            crate::urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref()))?
                 .collect(),
         )
     }
@@ -61,7 +71,7 @@ pub trait AnyLdEnvironment {
     fn canonical_form_of<T: LinkedData<Self::Interpretation, Self::Vocabulary>>(
         &mut self,
         input: &T,
-    ) -> Result<Vec<String>, linked_data::IntoQuadsError>
+    ) -> Result<Vec<String>, CanonicalizeError>
     where
         Self::Vocabulary: Vocabulary,
         Self::Interpretation: InterpretationMut<Self::Vocabulary>
@@ -73,7 +83,7 @@ pub trait AnyLdEnvironment {
     {
         let quads = self.quads_of(input)?;
         Ok(
-            crate::urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref()))
+            crate::urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref()))?
                 .into_nquads_lines(),
         )
     }

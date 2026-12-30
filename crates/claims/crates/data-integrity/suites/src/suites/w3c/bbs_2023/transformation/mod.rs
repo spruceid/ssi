@@ -40,7 +40,7 @@ where
             .expand(context, unsecured_document)
             .await
             .map_err(TransformationError::ProofConfigurationExpansion)?
-            .nquads_lines();
+            .nquads_lines()?;
 
         match transformation_options {
             Bbs2023TransformationOptions::BaseSignature(transform_options) => {

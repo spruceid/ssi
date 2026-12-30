@@ -55,6 +55,9 @@ pub enum ConfigurationExpansionError {
     #[error("missing proof configuration")]
     MissingProof,
 
+    #[error(transparent)]
+    Canonicalization(#[from] urdna2015::TooComplex),
+
     #[error("missing proof configuration value")]
     InvalidProofValue,
 
@@ -226,7 +229,7 @@ pub struct ExpandedProofConfiguration {
 
 impl ExpandedProofConfiguration {
     /// Returns the quads of the proof configuration, in canonical form.
-    pub fn quads(&self) -> impl '_ + Iterator<Item = LexicalQuad> {
+    pub fn quads(&self) -> Result<impl '_ + Iterator<Item = LexicalQuad>, urdna2015::TooComplex> {
         let quads = self.graph.iter().map(|Triple(s, p, o)| {
             Quad(
                 s.as_lexical_term_ref().into_id().unwrap(),
@@ -240,12 +243,12 @@ impl ExpandedProofConfiguration {
     }
 
     /// Returns the quads of the proof configuration, in canonical form.
-    pub fn nquads_lines(&self) -> Vec<String> {
-        self.quads().into_nquads_lines()
+    pub fn nquads_lines(&self) -> Result<Vec<String>, urdna2015::TooComplex> {
+        Ok(self.quads()?.into_nquads_lines())
     }
 
     /// Returns the quads of the proof configuration, in canonical form.
-    pub fn nquads(&self) -> String {
-        self.quads().into_nquads()
+    pub fn nquads(&self) -> Result<String, urdna2015::TooComplex> {
+        Ok(self.quads()?.into_nquads())
     }
 }

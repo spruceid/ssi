@@ -50,7 +50,7 @@ where
             .expand(context, unsecured_document)
             .await
             .map_err(TransformationError::ProofConfigurationExpansion)?
-            .nquads_lines();
+            .nquads_lines()?;
 
         match transformation_options {
             TransformationOptions::Base(signature_options) => base::base_proof_transformation(

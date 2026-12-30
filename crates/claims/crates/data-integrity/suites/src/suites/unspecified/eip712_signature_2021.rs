@@ -16,7 +16,7 @@ use ssi_data_integrity_core::{
     CryptographicSuite, ProofConfigurationRef, StandardCryptographicSuite, TypeRef,
 };
 use ssi_json_ld::{Expandable, JsonLdLoaderProvider, JsonLdNodeObject};
-use ssi_rdf::{AnyLdEnvironment, LdEnvironment, NQuadsStatement};
+use ssi_rdf::{AnyLdEnvironment, CanonicalizeError, LdEnvironment, NQuadsStatement};
 use ssi_verification_methods::{
     ecdsa_secp_256k1_recovery_method_2020, ecdsa_secp_256k1_verification_key_2019,
     verification_method_union, AnyMethod, EcdsaSecp256k1RecoveryMethod2020,
@@ -127,15 +127,16 @@ where
             .await
             .map_err(|e| TransformationError::JsonLdExpansion(e.to_string()))?;
 
-        let claims = ld
-            .canonical_quads_of(&expanded)
-            .map_err(TransformationError::JsonLdDeserialization)?;
+        let claims = ld.canonical_quads_of(&expanded).map_err(|e| match e {
+            CanonicalizeError::IntoQuads(e) => TransformationError::JsonLdDeserialization(e),
+            CanonicalizeError::TooComplex(e) => TransformationError::Canonicalization(e),
+        })?;
 
         let configuration = proof_configuration
             .expand(context, data)
             .await
             .map_err(TransformationError::ProofConfigurationExpansion)?
-            .quads()
+            .quads()?
             .collect();
 
         Ok(new_ldp_siging_request(claims, configuration))

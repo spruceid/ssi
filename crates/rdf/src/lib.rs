@@ -65,13 +65,16 @@ impl<'a, V, I: Interpretation> DatasetWithEntryPoint<'a, V, I> {
     }
 
     /// Returns the canonical form of the dataset, in the N-Quads format.
-    pub fn canonical_form(&self) -> String
+    pub fn canonical_form(&self) -> Result<String, urdna2015::TooComplex>
     where
         V: Vocabulary,
         I: ReverseTermInterpretation<Iri = V::Iri, BlankId = V::BlankId, Literal = V::Literal>,
     {
         let quads = self.into_quads();
-        urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref())).into_nquads()
+        Ok(
+            urdna2015::normalize(quads.iter().map(|quad| quad.as_lexical_quad_ref()))?
+                .into_nquads(),
+        )
     }
 }
 

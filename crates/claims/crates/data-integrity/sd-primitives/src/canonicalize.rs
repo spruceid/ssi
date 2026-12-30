@@ -46,9 +46,9 @@ pub fn create_label_map_function(
 pub fn label_replacement_canonicalize_nquads(
     mut label_map_factory: impl FnMut(&NormalizingSubstitution) -> HashMap<BlankIdBuf, BlankIdBuf>,
     quads: &[LexicalQuad],
-) -> (Vec<LexicalQuad>, HashMap<BlankIdBuf, BlankIdBuf>) {
+) -> Result<(Vec<LexicalQuad>, HashMap<BlankIdBuf, BlankIdBuf>), ssi_rdf::urdna2015::TooComplex> {
     let quads_ref = quads.iter().map(LexicalQuad::as_lexical_quad_ref);
-    let bnode_identifier_map = ssi_rdf::urdna2015::normalize(quads_ref).into_substitution();
+    let bnode_identifier_map = ssi_rdf::urdna2015::normalize(quads_ref)?.into_substitution();
 
     let label_map = label_map_factory(&bnode_identifier_map);
 
@@ -63,7 +63,7 @@ pub fn label_replacement_canonicalize_nquads(
     canonical_quads.sort_by_cached_key(|quad| ssi_rdf::NQuadsStatement(quad).to_string());
     canonical_quads.dedup();
 
-    (canonical_quads, label_map)
+    Ok((canonical_quads, label_map))
 }
 
 pub fn relabel_quads(

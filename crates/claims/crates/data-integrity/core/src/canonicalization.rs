@@ -69,7 +69,7 @@ where
             .collect();
 
         let claims =
-            urdna2015::normalize(quads.iter().map(Quad::as_lexical_quad_ref)).into_nquads_lines();
+            urdna2015::normalize(quads.iter().map(Quad::as_lexical_quad_ref))?.into_nquads_lines();
 
         Ok(CanonicalClaimsAndConfiguration {
             claims,
@@ -77,7 +77,7 @@ where
                 .expand(context, data)
                 .await
                 .map_err(TransformationError::ProofConfigurationExpansion)?
-                .nquads_lines(),
+                .nquads_lines()?,
         })
     }
 }
