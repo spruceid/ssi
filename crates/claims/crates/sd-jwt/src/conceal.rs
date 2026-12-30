@@ -157,6 +157,7 @@ impl SdJwtPayload {
         for pointer in sorted_pointers.into_iter().rev() {
             disclosures.push(conceal_object_at(&mut claims, &mut rng, sd_alg, pointer)?);
         }
+        sort_sd_digests_in_object(&mut claims);
 
         let concealed = Self { sd_alg, claims };
 
@@ -198,7 +199,8 @@ fn conceal_object_at(
     let key = token.to_decoded();
 
     if rest.is_empty() {
-        let value = object.remove(&*key).ok_or(ConcealError::NotFound)?;
+        let mut value = object.remove(&*key).ok_or(ConcealError::NotFound)?;
+        sort_sd_digests(&mut value);
 
         let disclosure = DecodedDisclosure::from_parts(
             generate_salt(rng),
@@ -232,15 +234,17 @@ fn conceal_array_at(
     let value = array.get_mut(i).ok_or(ConcealError::NotFound)?;
 
     if rest.is_empty() {
+        let mut value_to_conceal = value.take();
+        sort_sd_digests(&mut value_to_conceal);
         let disclosure = DecodedDisclosure::from_parts(
             generate_salt(rng),
-            DisclosureDescription::ArrayItem(value.take()),
+            DisclosureDescription::ArrayItem(value_to_conceal),
         );
 
         *value = new_concealed_array_item(sd_alg, &disclosure.encoded);
         Ok(disclosure)
     } else {
-        conceal_at(value, rng, sd_alg, pointer)
+        conceal_at(value, rng, sd_alg, rest)
     }
 }
 
@@ -253,6 +257,10 @@ fn new_concealed_array_item(sd_alg: SdAlg, disclosure: &Disclosure) -> Value {
     Value::Object(object)
 }
 
+/// Appends the digest of `disclosure` to the `_sd` array of `object`.
+///
+/// The digests are put in order by [`sort_sd_digests`] once all the claims of
+/// `object` are concealed.
 fn add_disclosure(
     object: &mut serde_json::Map<String, Value>,
     sd_alg: SdAlg,
@@ -266,4 +274,51 @@ fn add_disclosure(
 
     sd.push(sd_alg.hash(disclosure).into());
     Ok(())
+}
+
+/// Sorts every `_sd` array in `value` by digest value, as RFC 9901 Section
+/// 4.2.4.1 suggests, so their order says nothing about the claim names they
+/// hide (claims are concealed in an order that follows their names).
+///
+/// Called on each value just before it is encoded into a disclosure, and on
+/// the claims once every pointer is concealed. Children are concealed before
+/// their parents, so every `_sd` array is complete when it is sorted, and
+/// each value is visited once: an encoded value leaves the claims.
+fn sort_sd_digests(value: &mut Value) {
+    sort_sd_digests_from(vec![value]);
+}
+
+/// [`sort_sd_digests`] on an object.
+fn sort_sd_digests_in_object(object: &mut serde_json::Map<String, Value>) {
+    let mut stack = Vec::new();
+    push_object_values(object, &mut stack);
+    sort_sd_digests_from(stack);
+}
+
+/// Walks the values in `stack` and everything they contain, without
+/// recursion.
+fn sort_sd_digests_from(mut stack: Vec<&mut Value>) {
+    while let Some(value) = stack.pop() {
+        match value {
+            Value::Object(object) => push_object_values(object, &mut stack),
+            Value::Array(array) => stack.extend(array.iter_mut()),
+            _ => (),
+        }
+    }
+}
+
+/// Sorts the `_sd` array of `object`, if any, and pushes its other values to
+/// `stack`.
+fn push_object_values<'a>(
+    object: &'a mut serde_json::Map<String, Value>,
+    stack: &mut Vec<&'a mut Value>,
+) {
+    for (key, value) in object {
+        match value {
+            Value::Array(digests) if key == SD_CLAIM_NAME => {
+                digests.sort_unstable_by(|a, b| a.as_str().cmp(&b.as_str()))
+            }
+            value => stack.push(value),
+        }
+    }
 }
