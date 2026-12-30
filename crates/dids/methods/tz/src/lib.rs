@@ -45,9 +45,9 @@ pub const MAX_PATCH_OPERATIONS: usize = 256;
 ///
 /// The limit applies to an upper bound on the size, kept per resolution: the
 /// size of the document before any patch, plus the size of every value an
-/// operation inserts (the `value` of `add` and `replace`, the value at `from`
-/// for `copy`). `remove`, `move` and `test` add nothing, and replaced or
-/// removed values are not subtracted. Each operation is checked before it is
+/// operation writes (the `value` of `add` and `replace`, the value at `from`
+/// for `copy` and `move`). `remove` and `test` add nothing, and moved,
+/// replaced or removed values are not subtracted. Each operation is checked before it is
 /// applied, and every size is measured with a serializer that stops once the
 /// limit is passed, so the total measuring work stays about this limit.
 /// Object keys and separators that operations write are not counted; they come
@@ -65,10 +65,7 @@ pub const MAX_PATCHED_DOCUMENT_SIZE: usize = 1024 * 1024;
 /// checked before any patch is applied, and each `add`, `replace`, `copy` and
 /// `move` is checked before it is applied: the depth of the value at its
 /// destination is the number of tokens in the target JSON pointer plus the
-/// depth of the value. For `move` the depth of the moved value is not
-/// measured; it is bounded by the deepest depth the document can have reached
-/// minus the number of tokens in `from`. Depths are computed without
-/// recursion.
+/// depth of the value. Depths are computed without recursion.
 ///
 /// An operation past this limit is refused with
 /// [`UpdateError::DocumentTooDeep`].
@@ -195,15 +192,12 @@ fn pointer_len(pointer: &str) -> usize {
     pointer.matches('/').count()
 }
 
-/// Upper bounds on the size and depth of a DID document while the signed
-/// patches of one resolution are applied to it, following the rules of
+/// Checks the size and depth of a DID document while the signed patches of
+/// one resolution are applied to it, following the rules of
 /// [`MAX_PATCHED_DOCUMENT_SIZE`] and [`MAX_PATCHED_DOCUMENT_DEPTH`].
 struct PatchBudget {
-    /// Starting size plus the size of every value inserted so far.
+    /// Starting size plus the size of every value written so far.
     size: usize,
-
-    /// Deepest depth the document can have reached.
-    depth: usize,
 }
 
 impl PatchBudget {
@@ -211,48 +205,45 @@ impl PatchBudget {
     fn new(doc: &serde_json::Value) -> Result<Self, UpdateError> {
         let size =
             json_size(doc, MAX_PATCHED_DOCUMENT_SIZE).ok_or(UpdateError::DocumentTooLarge)?;
-        let mut budget = Self { size, depth: 0 };
-        budget.admit_depth(json_depth(doc))?;
-        Ok(budget)
+        check_depth(json_depth(doc))?;
+        Ok(Self { size })
     }
 
     /// Checks `operation` against the limits before it is applied to `doc`,
-    /// and adds what it inserts to the bounds.
+    /// and adds the size of the value it writes to the budget.
     fn admit(
         &mut self,
         doc: &serde_json::Value,
         operation: &PatchOperation,
     ) -> Result<(), UpdateError> {
-        let (path, inserted) = match operation {
-            PatchOperation::Add(op) => (&op.path, &op.value),
-            PatchOperation::Replace(op) => (&op.path, &op.value),
-            PatchOperation::Copy(op) => match doc.pointer(&op.from) {
-                Some(value) => (&op.path, value),
-                // Nothing to copy: applying the operation fails.
-                None => return Ok(()),
-            },
-            PatchOperation::Move(op) => {
-                let moved_depth = self.depth.saturating_sub(pointer_len(&op.from));
-                return self.admit_depth(pointer_len(&op.path) + moved_depth);
-            }
+        let (path, value) = match operation {
+            PatchOperation::Add(op) => (&op.path, Some(&op.value)),
+            PatchOperation::Replace(op) => (&op.path, Some(&op.value)),
+            PatchOperation::Copy(op) => (&op.path, doc.pointer(&op.from)),
+            // A move does not grow the document, but its value is measured
+            // for the depth check, and counting it bounds that work too.
+            PatchOperation::Move(op) => (&op.path, doc.pointer(&op.from)),
             PatchOperation::Remove(_) | PatchOperation::Test(_) => return Ok(()),
+        };
+        let Some(value) = value else {
+            // Nothing at `from`: applying the operation fails.
+            return Ok(());
         };
 
         // The size is measured first: it stops at the remaining budget, which
         // also bounds the work of measuring the depth below.
-        let size = json_size(inserted, MAX_PATCHED_DOCUMENT_SIZE - self.size)
+        let size = json_size(value, MAX_PATCHED_DOCUMENT_SIZE - self.size)
             .ok_or(UpdateError::DocumentTooLarge)?;
         self.size += size;
-        self.admit_depth(pointer_len(path) + json_depth(inserted))
+        check_depth(pointer_len(path) + json_depth(value))
     }
+}
 
-    fn admit_depth(&mut self, depth: usize) -> Result<(), UpdateError> {
-        if depth > MAX_PATCHED_DOCUMENT_DEPTH {
-            return Err(UpdateError::DocumentTooDeep);
-        }
-        self.depth = self.depth.max(depth);
-        Ok(())
+fn check_depth(depth: usize) -> Result<(), UpdateError> {
+    if depth > MAX_PATCHED_DOCUMENT_DEPTH {
+        return Err(UpdateError::DocumentTooDeep);
     }
+    Ok(())
 }
 
 /// `did:tz` DID Method
@@ -270,8 +261,8 @@ impl PatchBudget {
 /// Updates are bounded: the option may hold at most [`MAX_UPDATES_LEN`]
 /// bytes, at most [`MAX_SIGNED_PATCHES`] signed patches of at most
 /// [`MAX_PATCH_OPERATIONS`] operations each. The starting document plus every
-/// value the operations insert may not exceed [`MAX_PATCHED_DOCUMENT_SIZE`]
-/// bytes of JSON (removed or replaced values are not subtracted), and the
+/// value the operations write may not exceed [`MAX_PATCHED_DOCUMENT_SIZE`]
+/// bytes of JSON (moved, removed or replaced values are not subtracted), and the
 /// document may not be nested deeper than [`MAX_PATCHED_DOCUMENT_DEPTH`]
 /// levels. Resolution fails when a limit is passed.
 ///
@@ -1224,8 +1215,8 @@ mod tests {
         assert!(!d.property_set.contains_key("x"));
     }
 
-    #[test]
-    fn json_patch_nesting_copies_refused_without_recursion() {
+    #[tokio::test]
+    async fn json_patch_nesting_copies_refused() {
         let (doc, key) = tz1_fixture();
 
         // Each copy of `/x` into `/x/a` nests the value one level deeper.
@@ -1235,29 +1226,13 @@ mod tests {
             200,
         ));
         let jws = sign_patch(&key, json!(ops));
-
-        // A small stack shows that nothing walks the nesting recursively
-        // before the patch is refused.
-        let err = std::thread::Builder::new()
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                let mut d = doc;
-                let err = tokio::runtime::Builder::new_current_thread()
-                    .build()
-                    .unwrap()
-                    .block_on(DIDTZ.tier3_updates(
-                        Prefix::TZ1,
-                        &mut d,
-                        Updates::SignedIetfJsonPatch(vec![jws]),
-                    ))
-                    .unwrap_err();
-                assert!(!d.property_set.contains_key("x"));
-                err
-            })
-            .unwrap()
-            .join()
-            .unwrap();
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(Prefix::TZ1, &mut d, Updates::SignedIetfJsonPatch(vec![jws]))
+            .await
+            .unwrap_err();
         assert!(matches!(err, UpdateError::DocumentTooDeep), "{err:?}");
+        assert!(!d.property_set.contains_key("x"));
     }
 
     #[tokio::test]
@@ -1278,6 +1253,72 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, UpdateError::DocumentTooDeep), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn json_patch_moves_of_shallow_values() {
+        let (doc, key) = tz1_fixture();
+
+        // Every move puts a scalar two levels deeper than it was, but always
+        // at the same place, so the document stays three levels deep.
+        let mut ops = vec![json!({ "op": "add", "path": "/x", "value": { "a": {} } })];
+        for i in 0..100 {
+            ops.push(json!({ "op": "add", "path": "/y", "value": i }));
+            ops.push(json!({ "op": "move", "from": "/y", "path": "/x/a/b" }));
+        }
+        let jws = sign_patch(&key, json!(ops));
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(Prefix::TZ1, &mut d, Updates::SignedIetfJsonPatch(vec![jws]))
+            .await
+            .unwrap();
+        let d = serde_json::to_value(&d).unwrap();
+        assert_eq!(d["x"], json!({ "a": { "b": 99 } }));
+    }
+
+    #[tokio::test]
+    async fn json_patch_moves_count_towards_size_limit() {
+        let (doc, key) = tz1_fixture();
+
+        // The value is written once by `add`, then once by each move.
+        let patch = |moves: usize| {
+            let mut ops = vec![json!({
+                "op": "add",
+                "path": "/x0",
+                "value": "x".repeat(MAX_PATCHED_DOCUMENT_SIZE / 8)
+            })];
+            ops.extend((0..moves).map(|i| {
+                json!({
+                    "op": "move",
+                    "from": format!("/x{i}"),
+                    "path": format!("/x{}", i + 1)
+                })
+            }));
+            sign_patch(&key, json!(ops))
+        };
+
+        let mut d = doc.clone();
+        DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![patch(6)]),
+            )
+            .await
+            .unwrap();
+        assert!(d.property_set.contains_key("x6"));
+
+        let mut d = doc.clone();
+        let err = DIDTZ
+            .tier3_updates(
+                Prefix::TZ1,
+                &mut d,
+                Updates::SignedIetfJsonPatch(vec![patch(7)]),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, UpdateError::DocumentTooLarge), "{err:?}");
+        assert!(!d.property_set.contains_key("x0"));
     }
 
     #[tokio::test]
@@ -1327,6 +1368,36 @@ mod tests {
         assert_eq!(json_depth(&json!({})), 1);
         assert_eq!(json_depth(&json!({ "a": [1, { "b": [] }], "c": {} })), 4);
         assert_eq!(json_depth(&nested_object(1000)), 1000);
+    }
+
+    #[test]
+    fn json_depth_does_not_recurse() {
+        // The stack has less than one byte per level: a recursive walk
+        // overflows it.
+        const DEPTH: usize = 1_000_000;
+        const STACK_SIZE: usize = 256 * 1024;
+
+        let mut value = serde_json::Value::Array(Vec::new());
+        for _ in 1..DEPTH {
+            value = serde_json::Value::Array(vec![value]);
+        }
+
+        std::thread::Builder::new()
+            .stack_size(STACK_SIZE)
+            .spawn(move || {
+                assert_eq!(json_depth(&value), DEPTH);
+
+                // `Value` is dropped recursively: take it apart level by level.
+                while let serde_json::Value::Array(mut items) = value {
+                    match items.pop() {
+                        Some(item) => value = item,
+                        None => break,
+                    }
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     /// Resolves `did:tz:<TZ1_ADDRESS>` with the given `updates` option against
