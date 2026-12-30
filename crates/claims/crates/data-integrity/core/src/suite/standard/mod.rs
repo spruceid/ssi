@@ -1,6 +1,7 @@
 //! Cryptographic suites.
 use std::borrow::Cow;
 
+use iref::Iri;
 use ssi_claims_core::{
     ProofValidationError, ProofValidity, ResolverProvider, ResourceProvider, SignatureError,
 };
@@ -195,16 +196,7 @@ where
             .resolve_verification_method_with(None, Some(proof.verification_method), options)
             .await?;
 
-        let controller = method.controller().ok_or_else(|| {
-            ProofValidationError::InvalidVerificationMethod("missing controller".to_owned())
-        })?;
-
-        if method.id().as_str().split('#').next() != Some(controller.as_str()) {
-            return Err(ProofValidationError::InvalidVerificationMethod(format!(
-                "`{}` does not belong to its controller `{controller}`",
-                method.id()
-            )));
-        }
+        let controller = method_controller(method.as_ref(), proof.verification_method.id())?;
 
         // This is a second lookup, after the verification method resolution above.
         // A resolver that does not cache can fetch the same document twice: for
@@ -229,5 +221,58 @@ where
         let hashed = self.hash(transformed, proof_configuration, &method)?;
 
         S::SignatureAlgorithm::verify(&method, hashed, proof)
+    }
+}
+
+fn method_controller<'a, M: VerificationMethod>(
+    method: &'a M,
+    expected_id: &Iri,
+) -> Result<&'a Iri, ProofValidationError> {
+    let id = method.id().as_str();
+
+    if id != expected_id.as_str() {
+        return Err(ProofValidationError::InvalidVerificationMethod(format!(
+            "expected `{expected_id}`, resolved `{id}`"
+        )));
+    }
+
+    let controller = method.controller().ok_or_else(|| {
+        ProofValidationError::InvalidVerificationMethod("missing controller".to_owned())
+    })?;
+
+    if id.split('#').next() != Some(controller.as_str()) {
+        return Err(ProofValidationError::InvalidVerificationMethod(format!(
+            "`{id}` does not belong to its controller `{controller}`"
+        )));
+    }
+
+    Ok(controller)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Clone)]
+    struct MethodWithoutController;
+
+    impl VerificationMethod for MethodWithoutController {
+        fn id(&self) -> &Iri {
+            Iri::new("https://vc.example/issuers/5678#k1").unwrap()
+        }
+
+        fn controller(&self) -> Option<&Iri> {
+            None
+        }
+    }
+
+    #[test]
+    fn rejects_verification_method_without_controller() {
+        let method = MethodWithoutController;
+        let result = method_controller(&method, method.id());
+        assert!(
+            matches!(&result, Err(ProofValidationError::InvalidVerificationMethod(e)) if e == "missing controller"),
+            "{result:?}"
+        );
     }
 }

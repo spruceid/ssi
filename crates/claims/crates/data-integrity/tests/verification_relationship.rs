@@ -191,6 +191,23 @@ async fn rejects_method_id_outside_its_controller_document() {
 }
 
 #[async_std::test]
+async fn rejects_resolved_method_with_id_different_from_proof() {
+    for id in [AUTHENTICATION_KEY, "https://vc.example/issuers/5678#k%31"] {
+        let mut resolver = resolver();
+        let method = resolver.methods[Iri::new(ASSERTION_KEY).unwrap()].clone();
+        resolver.methods.insert(id.parse().unwrap(), method);
+        let result = verify_reference(id, "assertionMethod", resolver).await;
+        assert!(
+            matches!(
+                result,
+                Err(ProofValidationError::InvalidVerificationMethod(_))
+            ),
+            "{id}: {result:?}"
+        );
+    }
+}
+
+#[async_std::test]
 async fn embedded_key_does_not_override_resolver_key() {
     let result = verify_embedded_attacker_key(resolver()).await;
     assert!(
