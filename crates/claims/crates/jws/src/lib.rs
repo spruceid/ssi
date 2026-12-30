@@ -1219,6 +1219,38 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa2048_sign_verify() {
+        let key: JWK =
+            serde_json::from_str(include_str!("../../../../../tests/rsa2048-2020-08-25.json"))
+                .unwrap();
+        let data = b"asdf";
+        let sig = sign_bytes(Algorithm::RS256, data, &key).unwrap();
+        verify_bytes(Algorithm::RS256, data, &key.to_public(), &sig).unwrap();
+        verify_bytes(Algorithm::RS256, b"no", &key.to_public(), &sig).unwrap_err();
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_verify_refuses_oversized_modulus() {
+        use ssi_jwk::{Params, RSAParams};
+        for bits in [16384, 524288] {
+            let n = vec![0xff; bits / 8];
+            let key = JWK::from(Params::RSA(RSAParams::new_public(&[1, 0, 1], &n)));
+            let signature = vec![0x01; bits / 8];
+            for algorithm in [Algorithm::RS256, Algorithm::PS256] {
+                assert!(
+                    matches!(
+                        verify_bytes(algorithm, b"asdf", &key, &signature),
+                        Err(Error::Jwk(ssi_jwk::Error::InvalidKeyLength(len))) if len == bits / 8
+                    ),
+                    "{bits}-bit modulus not refused for {algorithm}"
+                );
+            }
+        }
+    }
+
+    #[test]
     #[cfg(feature = "secp256k1")]
     fn secp256k1_sign_verify() {
         let key = JWK::generate_secp256k1();
