@@ -8,8 +8,13 @@ use serde::{Deserialize, Serialize, Serializer};
 /// 1970-01-01T00:00:00Z UTC until the specified UTC date/time, ignoring leap
 /// seconds.
 ///
+/// A `NumericDate` always lies in the range of [`DateTime<Utc>`]: every
+/// constructor (including deserialization and parsing) refuses values outside
+/// of it with [`NumericDateConversionError::OutOfRange`], so converting a
+/// `NumericDate` into a [`DateTime<Utc>`] never fails.
+///
 /// See: <https://datatracker.ietf.org/doc/html/rfc7519#section-2>
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Serialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct NumericDate(#[serde(serialize_with = "interop_serialize")] NotNan<f64>);
 
 /// As many JWT libraries only accept integers, this serializer aims for a
@@ -27,12 +32,17 @@ where
 }
 
 #[derive(thiserror::Error, Debug)]
+#[non_exhaustive]
 pub enum NumericDateConversionError {
     #[error("Not a number")]
     Nan,
 
     #[error("Invalid float literal")]
     InvalidFloatLiteral,
+
+    /// The value is infinite or outside of the range of [`DateTime<Utc>`].
+    #[error("Date out of range")]
+    OutOfRange,
 }
 
 impl From<ordered_float::FloatIsNan> for NumericDateConversionError {
@@ -47,18 +57,52 @@ impl NumericDate {
         *self.0
     }
 
-    /// Try to create NumericDate from a f64 value, returning error upon out-of-range.
+    /// Try to create NumericDate from a f64 value.
+    ///
+    /// Fails with [`NumericDateConversionError::Nan`] on NaN and with
+    /// [`NumericDateConversionError::OutOfRange`] when the value is infinite
+    /// or does not fit in a [`DateTime<Utc>`].
     pub fn try_from_seconds(seconds: f64) -> Result<Self, NumericDateConversionError> {
         let seconds = NotNan::new(seconds)?;
-        Ok(NumericDate(seconds))
+        match seconds_to_date_time(*seconds) {
+            Some(_) => Ok(NumericDate(seconds)),
+            None => Err(NumericDateConversionError::OutOfRange),
+        }
     }
 
-    /// Decompose NumericDate for use in Utc.timestamp and Utc.timestamp_opt
-    fn into_whole_seconds_and_fractional_nanoseconds(self) -> (i64, u32) {
-        let whole_seconds = self.0.floor() as i64;
-        let fractional_nanoseconds = ((self.0 - self.0.floor()) * 1_000_000_000.0).floor() as u32;
-        assert!(fractional_nanoseconds < 1_000_000_000);
-        (whole_seconds, fractional_nanoseconds)
+    /// Returns this date as a [`DateTime<Utc>`].
+    pub fn to_date_time(self) -> DateTime<Utc> {
+        // UNWRAP SAFETY: every constructor checks that the value is in range.
+        seconds_to_date_time(*self.0).unwrap()
+    }
+}
+
+/// Converts a number of seconds since the Unix epoch into a date-time, or
+/// `None` if it is not finite or out of the range of [`DateTime<Utc>`].
+fn seconds_to_date_time(seconds: f64) -> Option<DateTime<Utc>> {
+    if !seconds.is_finite() {
+        return None;
+    }
+
+    let whole_seconds = seconds.floor();
+    // `as` saturates, so check the range before casting.
+    if whole_seconds < i64::MIN as f64 || whole_seconds >= i64::MAX as f64 {
+        return None;
+    }
+
+    let fractional_nanoseconds =
+        (((seconds - whole_seconds) * 1_000_000_000.0).floor() as u32).min(999_999_999);
+    Utc.timestamp_opt(whole_seconds as i64, fractional_nanoseconds)
+        .single()
+}
+
+impl<'de> Deserialize<'de> for NumericDate {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let seconds = f64::deserialize(deserializer)?;
+        Self::try_from_seconds(seconds).map_err(serde::de::Error::custom)
     }
 }
 
@@ -122,8 +166,12 @@ impl From<DateTime<Utc>> for NumericDate {
             None => dtu.timestamp_micros().rem_euclid(1_000_000) as f64 * 1.0e-6,
         };
 
+        // Near the end of the `DateTime<Utc>` range, adding the fraction can
+        // round up past the last representable second: keep the whole
+        // seconds in that case.
         Self::try_from_seconds(whole_seconds + fractional_seconds)
-            // UNWRAP SAFETY: input value can't be NaN nor infinite.
+            .or_else(|_| Self::try_from_seconds(whole_seconds))
+            // UNWRAP SAFETY: the whole seconds of a `DateTime<Utc>` are in range.
             .unwrap()
     }
 }
@@ -136,19 +184,13 @@ impl From<DateTime<FixedOffset>> for NumericDate {
 
 impl From<NumericDate> for DateTime<Utc> {
     fn from(nd: NumericDate) -> Self {
-        let (whole_seconds, fractional_nanoseconds) =
-            nd.into_whole_seconds_and_fractional_nanoseconds();
-        // `timestamp` (deprecated) was already doing an unwrap
-        Utc.timestamp_opt(whole_seconds, fractional_nanoseconds)
-            .unwrap()
+        nd.to_date_time()
     }
 }
 
 impl From<NumericDate> for LocalResult<DateTime<Utc>> {
     fn from(nd: NumericDate) -> Self {
-        let (whole_seconds, fractional_nanoseconds) =
-            nd.into_whole_seconds_and_fractional_nanoseconds();
-        Utc.timestamp_opt(whole_seconds, fractional_nanoseconds)
+        LocalResult::Single(nd.to_date_time())
     }
 }
 
@@ -156,9 +198,81 @@ impl FromStr for NumericDate {
     type Err = NumericDateConversionError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let f: NotNan<f64> = s
+        let f: f64 = s
             .parse()
             .map_err(|_| NumericDateConversionError::InvalidFloatLiteral)?;
-        Ok(Self(f))
+        Self::try_from_seconds(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn out_of_range_values_are_refused() {
+        for seconds in [
+            1e300,
+            -1e300,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            i64::MAX as f64,
+            i64::MIN as f64,
+            -1e15,
+            1e15,
+        ] {
+            assert!(
+                matches!(
+                    NumericDate::try_from_seconds(seconds),
+                    Err(NumericDateConversionError::OutOfRange)
+                ),
+                "{seconds} accepted"
+            );
+        }
+
+        assert!(matches!(
+            NumericDate::try_from_seconds(f64::NAN),
+            Err(NumericDateConversionError::Nan)
+        ));
+    }
+
+    #[test]
+    fn out_of_range_json_is_refused() {
+        for json in [
+            "1e300",
+            "-1e300",
+            "9223372036854775807",
+            "-1000000000000000",
+        ] {
+            assert!(
+                serde_json::from_str::<NumericDate>(json).is_err(),
+                "{json} accepted"
+            );
+        }
+
+        for s in ["1e300", "inf", "-inf", "NaN"] {
+            assert!(s.parse::<NumericDate>().is_err(), "{s} accepted");
+        }
+    }
+
+    #[test]
+    fn in_range_values_convert() {
+        let date: NumericDate = serde_json::from_str("946684800").unwrap();
+        assert_eq!(
+            DateTime::<Utc>::from(date),
+            Utc.with_ymd_and_hms(2000, 1, 1, 0, 0, 0).unwrap()
+        );
+
+        let date: NumericDate = serde_json::from_str("946684800.5").unwrap();
+        assert_eq!(date.to_date_time().timestamp_subsec_millis(), 500);
+
+        // The ends of the `DateTime<Utc>` range survive a round trip.
+        for dt in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
+            let date = NumericDate::from(dt);
+            assert_eq!(date.to_date_time().timestamp(), dt.timestamp());
+            let json = serde_json::to_string(&date).unwrap();
+            let parsed: NumericDate = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, date);
+        }
     }
 }
