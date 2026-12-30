@@ -196,9 +196,16 @@ impl TezosWallet {
         bs58::encode(sig_prefixed).with_check().into_vec()
     }
 
+    /// Decodes a base58check Tezos signature (`edsig`, `spsig` or `p2sig`).
+    ///
+    /// Fails with [`InvalidProtocolSignature`] if the input is not a valid Tezos signature or
+    /// is longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes (refused before decoding).
     pub fn decode_signature(
         encoded_signature: &[u8],
     ) -> Result<(AnyBlake2b, Vec<u8>), InvalidProtocolSignature> {
+        if encoded_signature.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+            return Err(InvalidProtocolSignature);
+        }
         let sig_prefixed = bs58::decode(encoded_signature)
             .with_check(None)
             .into_vec()
@@ -249,10 +256,66 @@ pub fn encode_jwk_to_multibase(public_key: &JWK) -> Result<MultibaseBuf, ssi_jws
 }
 
 /// Deocdes a public JWK from a multibase Tezos-style base58 key.
+///
+/// Keys longer than [`ssi_crypto::MAX_BASE58_INPUT_LEN`] bytes are refused before decoding.
 pub fn decode_jwk_from_multibase(key: &Multibase) -> Result<JWK, InvalidTezosMultibaseKey> {
+    if key.as_str().len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
+        return Err(InvalidTezosMultibaseKey);
+    }
     if key.as_str().starts_with('z') {
         ssi_tzkey::jwk_from_tezos_key(&key.as_str()[1..]).map_err(|_| InvalidTezosMultibaseKey)
     } else {
         Err(InvalidTezosMultibaseKey)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A valid base58check string of `len` characters starting with `prefix`. Built by decoding
+    /// `prefix` followed by a run of a mid-alphabet digit and replacing the last 4 bytes with the
+    /// checksum, which changes only the last few digits.
+    fn base58check_with_len(prefix: &str, len: usize) -> String {
+        let digits = format!("{prefix}{}", "V".repeat(len - prefix.len()));
+        let mut bytes = bs58::decode(digits).into_vec().unwrap();
+        bytes.truncate(bytes.len() - 4);
+        let encoded = bs58::encode(bytes).with_check().into_string();
+        assert_eq!(encoded.len(), len);
+        assert!(encoded.starts_with(prefix));
+        encoded
+    }
+
+    #[test]
+    fn decode_signature_length_limit() {
+        let (algorithm, signature) = TezosWallet::decode_signature(b"edsigtpfAeN8PqB9dpYdzDTpbCFPFuNe6Vfo4pokAQWYzFczZCjkWtfmWH3zxsse1KbxSc2NksTfoAMJzpqCAee4PQL6gydVWyy").unwrap();
+        assert_eq!(algorithm, AnyBlake2b::EdBlake2b);
+        assert_eq!(signature.len(), 64);
+
+        let at_limit = base58check_with_len("edsig", ssi_crypto::MAX_BASE58_INPUT_LEN);
+        let (algorithm, _) = TezosWallet::decode_signature(at_limit.as_bytes()).unwrap();
+        assert_eq!(algorithm, AnyBlake2b::EdBlake2b);
+
+        let long = format!("edsig{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
+        assert!(matches!(
+            TezosWallet::decode_signature(long.as_bytes()),
+            Err(InvalidProtocolSignature)
+        ));
+    }
+
+    #[test]
+    fn decode_jwk_from_multibase_length_limit() {
+        let key = Multibase::new("zedpkvGfYw3LyB1UcCahKQk4rF2tvbMUk8GFiTuMjL75uGXrpvKXhjn");
+        decode_jwk_from_multibase(key).unwrap();
+
+        // At the limit (including the `z` prefix): decoded.
+        let at_limit = format!(
+            "z{}",
+            base58check_with_len("edpk", ssi_crypto::MAX_BASE58_INPUT_LEN - 1)
+        );
+        decode_jwk_from_multibase(Multibase::new(&at_limit)).unwrap();
+
+        let long = format!("zedpk{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
+        assert!(decode_jwk_from_multibase(Multibase::new(&long)).is_err());
     }
 }

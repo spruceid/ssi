@@ -133,6 +133,23 @@ impl hashbrown::Equivalent<ClaimKind<String>> for ClaimKind<&str> {
     }
 }
 
+/// Validates the registered claims `iat`, `nbf` and `exp` of the JWT payload
+/// held in JWS signing bytes (`<header>.<payload>`).
+///
+/// The claims are read from the signed bytes, so they are checked even if the
+/// payload type drops them when decoded. Meant for implementations of
+/// [`ssi_jws::ValidateJwsHeader::validate_jws_signing_bytes`].
+pub fn validate_jws_registered_claims<E: DateTimeProvider>(
+    env: &E,
+    header: &ssi_jws::Header,
+    signing_bytes: &[u8],
+) -> ClaimsValidity {
+    let payload =
+        ssi_jws::signing_bytes_payload(header, signing_bytes).map_err(InvalidClaims::other)?;
+    let claims: AnyClaims = serde_json::from_slice(&payload).map_err(InvalidClaims::other)?;
+    claims.validate_registered_claims(env)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

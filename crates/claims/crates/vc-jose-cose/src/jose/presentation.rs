@@ -43,7 +43,7 @@ impl<E: DateTimeProvider, T> ValidateJwsHeader<E> for JoseVp<T> {
         header: &ssi_jws::Header,
         signing_bytes: &[u8],
     ) -> ClaimsValidity {
-        super::validate_jwt_validity_claims(env, header, signing_bytes)
+        ssi_jwt::validate_jws_registered_claims(env, header, signing_bytes)
     }
 }
 

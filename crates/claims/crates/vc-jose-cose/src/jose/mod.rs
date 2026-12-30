@@ -4,25 +4,6 @@ pub use credential::*;
 mod presentation;
 pub use presentation::*;
 
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims};
-use ssi_jwt::{AnyClaims, ClaimSet};
-
-/// Validates the JWT claims `iat`, `nbf` and `exp` that a JOSE-secured
-/// credential or presentation may carry next to its own properties.
-///
-/// The claims are read from the signed payload, so they are checked even if
-/// the payload type drops them when decoded.
-fn validate_jwt_validity_claims<E: DateTimeProvider>(
-    env: &E,
-    header: &ssi_jws::Header,
-    signing_bytes: &[u8],
-) -> ClaimsValidity {
-    let payload =
-        ssi_jws::signing_bytes_payload(header, signing_bytes).map_err(InvalidClaims::other)?;
-    let claims: AnyClaims = serde_json::from_slice(&payload).map_err(InvalidClaims::other)?;
-    claims.validate_registered_claims(env)
-}
-
 /// Error that can occur when decoding a JOSE VC or VP.
 #[derive(Debug, thiserror::Error)]
 pub enum JoseDecodeError {
@@ -43,7 +24,7 @@ pub const MEDIA_TYPE_VP_JWT: &str = "application/vp+jwt";
 mod tests {
     use serde_json::json;
     use ssi_claims_core::{
-        ClaimsValidity, Invalid, InvalidClaims, ValidateClaims, VerificationParameters,
+        chrono, ClaimsValidity, Invalid, InvalidClaims, ValidateClaims, VerificationParameters,
     };
     use ssi_jwk::JWK;
     use ssi_jws::JwsPayload;
@@ -68,6 +49,31 @@ mod tests {
     fn params(key: &JWK) -> VerificationParameters<&JWK> {
         VerificationParameters::from_resolver(key)
             .with_date_time("2025-01-01T00:00:00Z".parse().unwrap())
+    }
+
+    /// A JOSE VC or VP whose `exp`, `nbf` or `iat` is a little off is accepted
+    /// only within the verifier's clock skew.
+    #[async_std::test]
+    async fn validity_claims_allow_the_clock_skew() {
+        let key = JWK::generate_p256();
+
+        for claims in [
+            json!({ "type": ["VerifiableCredential"], "exp": NOW - 30 }),
+            json!({ "type": ["VerifiableCredential"], "nbf": NOW + 30 }),
+            json!({ "type": ["VerifiableCredential"], "iat": NOW + 30 }),
+        ] {
+            let jws = JoseVc(claims.clone()).sign(&key).await.unwrap();
+            let with_skew =
+                |seconds| params(&key).with_clock_skew(chrono::Duration::seconds(seconds));
+
+            let vc = JoseVc::<WithoutJwtClaims>::decode(&jws).unwrap();
+            assert!(vc.verify(with_skew(0)).await.unwrap().is_err(), "{claims}");
+            assert_eq!(vc.verify(with_skew(60)).await.unwrap(), Ok(()), "{claims}");
+
+            let vp = JoseVp::<WithoutJwtClaims>::decode(&jws).unwrap();
+            assert!(vp.verify(with_skew(0)).await.unwrap().is_err(), "{claims}");
+            assert_eq!(vp.verify(with_skew(60)).await.unwrap(), Ok(()), "{claims}");
+        }
     }
 
     #[async_std::test]

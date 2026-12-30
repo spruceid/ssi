@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use ssi_claims_core::{
     check_valid_from, check_valid_until,
     chrono::{DateTime, Utc},
-    AttachProof, DateTimeProvider, InvalidProof, ProofValidationError, ProofValidity,
-    ResourceProvider,
+    local_date_time_to_utc, AttachProof, DateTimeProvider, InvalidProof, ProofValidationError,
+    ProofValidity, ResourceProvider,
 };
 use ssi_core::Lexical;
 use ssi_core::{one_or_many::OneOrManyRef, OneOrMany};
@@ -264,6 +264,11 @@ impl<S: CryptographicSuite> Proof<S> {
     ///
     /// A date whose offset moves it out of the range of `DateTime<Utc>` is
     /// refused with [`InvalidProof::Other`].
+    ///
+    /// This reads the parsed `created` and `expires` fields. Suites that sign
+    /// the expanded proof configuration refuse a proof whose configuration
+    /// gives it another `created` or `expires` value, under any key (see
+    /// [`ConfigurationExpansionError::DateMismatch`]).
     pub fn validate_validity_period(&self, env: &impl DateTimeProvider) -> ProofValidity {
         if let Some(created) = &self.created {
             check_valid_from(env, proof_date_to_utc("created", created.to_value())?)?;
@@ -277,18 +282,13 @@ impl<S: CryptographicSuite> Proof<S> {
     }
 }
 
-/// Converts the proof date named `name` to UTC.
-///
-/// `xsd_types`' own conversion panics when the offset moves the date out of
-/// the range of `DateTime<Utc>`; this one refuses such a date instead.
+/// Converts the proof date named `name` to UTC, refusing a date that the
+/// offset moves out of the range of `DateTime<Utc>`.
 fn proof_date_to_utc(
     name: &str,
     date: xsd_types::DateTimeStamp,
 ) -> Result<DateTime<Utc>, InvalidProof> {
-    date.date_time
-        .and_local_timezone(date.offset)
-        .single()
-        .map(|date| date.with_timezone(&Utc))
+    local_date_time_to_utc(date.date_time, date.offset)
         .ok_or_else(|| InvalidProof::Other(format!("proof `{name}` date out of range")))
 }
 

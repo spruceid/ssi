@@ -60,6 +60,11 @@ impl<R, L1, L2> VerificationParameters<R, L1, L2> {
     }
 
     /// Sets the clock skew tolerated when checking validity periods.
+    ///
+    /// A validity period is accepted if it covers any instant within the
+    /// verification date and time plus or minus `clock_skew`. The sign of
+    /// `clock_skew` is ignored. [`Duration::MAX`] accepts any date, which turns
+    /// the validity period checks off.
     pub fn with_clock_skew(mut self, clock_skew: Duration) -> Self {
         self.clock_skew = clock_skew;
         self

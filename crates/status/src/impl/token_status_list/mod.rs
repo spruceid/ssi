@@ -122,9 +122,7 @@ where
                     None => Err(FromBytesError::MissingJWSType),
                 }
             }
-            "statuslist+cwt" => {
-                todo!()
-            }
+            // CWT status lists are not supported.
             other => Err(FromBytesError::UnexpectedMediaType(other.to_owned())),
         }
     }
@@ -587,7 +585,12 @@ where
             // "application/cwt" => {
             //     // ...
             // },
-            _ => todo!(),
+            // CBOR and CWT entry sets are not supported. The error type has
+            // no media type variant, so the media type is reported as a
+            // deserialization error.
+            other => Err(EntrySetFromBytesError::Json(serde::de::Error::custom(
+                format!("unexpected media type `{other}`"),
+            ))),
         }
     }
 }
@@ -637,9 +640,15 @@ mod tests {
     use flate2::Compression;
     use rand::{rngs::StdRng, RngCore, SeedableRng};
 
-    use crate::Overflow;
+    use ssi_claims_core::VerificationParameters;
+    use ssi_jwk::JWK;
 
-    use super::{json::JsonStatusList, BitString, StatusSize};
+    use crate::{FromBytes, Overflow};
+
+    use super::{
+        json::JsonStatusList, AnyStatusListEntrySet, BitString, EntrySetFromBytesError,
+        FromBytesError, StatusListToken, StatusSize,
+    };
 
     fn random_bit_string(
         rng: &mut StdRng,
@@ -793,6 +802,36 @@ mod tests {
 
         // Too many bits.
         assert_eq!(bitstring.set(14, 2), Err(Overflow::Value(2)));
+    }
+
+    fn verification_params() -> VerificationParameters<JWK> {
+        VerificationParameters::from_resolver(JWK::generate_p256())
+    }
+
+    #[tokio::test]
+    async fn status_list_token_rejects_cwt() {
+        let result =
+            StatusListToken::from_bytes(&[0xa0], "statuslist+cwt", &verification_params()).await;
+        assert!(matches!(
+            result,
+            Err(FromBytesError::UnexpectedMediaType(t)) if t == "statuslist+cwt"
+        ));
+    }
+
+    #[tokio::test]
+    async fn entry_set_rejects_unsupported_media_type() {
+        for media_type in ["application/cbor", "application/cwt", "text/plain"] {
+            let result =
+                AnyStatusListEntrySet::from_bytes(&[0xa0], media_type, &verification_params())
+                    .await;
+            match result {
+                Err(e @ EntrySetFromBytesError::Json(_)) => assert_eq!(
+                    e.to_string(),
+                    format!("unexpected media type `{media_type}`")
+                ),
+                _ => panic!("expected an error for media type `{media_type}`"),
+            }
+        }
     }
 
     #[test]

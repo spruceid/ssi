@@ -21,7 +21,7 @@
 //!     [`ValidateProof`] trait.
 mod claims;
 
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, FixedOffset, NaiveDateTime, Utc};
 pub use claims::*;
 mod proof;
 pub use proof::*;
@@ -175,6 +175,22 @@ fn clock_skew_magnitude(env: &impl DateTimeProvider) -> Duration {
     }
 }
 
+/// Converts `date_time`, a local date and time at the UTC offset `offset`, to
+/// UTC.
+///
+/// Returns `None` if the offset moves the date out of the range of
+/// `DateTime<Utc>`. Use it for dates that come from claims or proofs, which
+/// can hold any year that `NaiveDateTime` can.
+pub fn local_date_time_to_utc(
+    date_time: NaiveDateTime,
+    offset: FixedOffset,
+) -> Option<DateTime<Utc>> {
+    date_time
+        .and_local_timezone(offset)
+        .single()
+        .map(|date_time| date_time.with_timezone(&Utc))
+}
+
 /// Checks that a validity period starting at `valid_from` has started.
 ///
 /// Fails with [`InvalidClaims::Premature`] if `valid_from` is later than the
@@ -269,6 +285,20 @@ mod tests {
         let p = VerificationParameters::from_resolver(()).with_clock_skew(Duration::MIN);
         assert_eq!(check_valid_from(&p, DateTime::<Utc>::MAX_UTC), Ok(()));
         assert_eq!(check_valid_until(&p, DateTime::<Utc>::MIN_UTC), Ok(()));
+    }
+
+    #[test]
+    fn local_date_time_out_of_range() {
+        let max = chrono::NaiveDate::MAX.and_hms_opt(23, 59, 59).unwrap();
+        let min = chrono::NaiveDate::MIN.and_hms_opt(0, 0, 0).unwrap();
+        let plus_14h = FixedOffset::east_opt(14 * 3600).unwrap();
+        let minus_14h = FixedOffset::west_opt(14 * 3600).unwrap();
+        assert_eq!(local_date_time_to_utc(max, minus_14h), None);
+        assert_eq!(local_date_time_to_utc(min, plus_14h), None);
+        assert_eq!(
+            local_date_time_to_utc(at(0).naive_utc(), plus_14h),
+            Some(at(-14 * 3600))
+        );
     }
 
     #[test]

@@ -41,12 +41,12 @@ use rand::{CryptoRng, RngCore};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use ssi_claims_core::{
-    ClaimsValidity, DateTimeProvider, ProofValidationError, ResolverProvider, SignatureError,
-    ValidateClaims, Verification,
+    ClaimsValidity, DateTimeProvider, Invalid, InvalidClaims, ProofValidationError,
+    ResolverProvider, SignatureError, ValidateClaims, Verification,
 };
 use ssi_core::BytesBuf;
 pub use ssi_core::{json_pointer, JsonPointer, JsonPointerBuf};
-use ssi_jwk::JWKResolver;
+use ssi_jwk::{JWKResolver, JWK};
 use ssi_jws::{DecodedJws, Jws, JwsPayload, JwsSignature, JwsSigner, ValidateJwsHeader};
 use ssi_jwt::{AnyClaims, Claim, ClaimSet, DecodedJwt, InvalidClaimValue, JWTClaims};
 
@@ -68,6 +68,7 @@ use utils::is_url_safe_base64_char;
 
 const SD_CLAIM_NAME: &str = "_sd";
 const SD_ALG_CLAIM_NAME: &str = "_sd_alg";
+const CNF_CLAIM_NAME: &str = "cnf";
 const ARRAY_CLAIM_ITEM_PROPERTY_NAME: &str = "...";
 
 /// Invalid SD-JWT error.
@@ -319,7 +320,14 @@ impl SdJwt {
         self.parts().decode_reveal_any()
     }
 
-    /// Decode a compact SD-JWT.
+    /// Decodes and verifies a compact SD-JWT without revealing the concealed
+    /// claims.
+    ///
+    /// Checks the signature and the visible registered claims `exp`, `nbf` and
+    /// `iat` of the issuer-signed JWT, with the clock skew of `params`. A
+    /// registered claim that the issuer made selectively disclosable is not
+    /// checked, even when its disclosure is present: use
+    /// [`Self::decode_reveal_verify`] to check it.
     pub async fn decode_verify_concealed<P>(
         &'_ self,
         params: P,
@@ -338,6 +346,10 @@ impl SdJwt {
     /// claims.
     ///
     /// Returns the decoded JWT with the verification status.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn decode_reveal_verify_any<P>(
         &'_ self,
         params: P,
@@ -356,6 +368,10 @@ impl SdJwt {
     /// function instead.
     ///
     /// Returns the decoded JWT with the verification status.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn decode_reveal_verify<T, P>(
         &'_ self,
         params: P,
@@ -365,6 +381,61 @@ impl SdJwt {
         P: ResolverProvider<Resolver: JWKResolver> + DateTimeProvider,
     {
         self.parts().decode_reveal_verify(params).await
+    }
+
+    /// Decodes, reveals and verify a compact SD-JWT, and requires a valid
+    /// KB-JWT.
+    ///
+    /// In addition to the checks of [`Self::decode_reveal_verify`], this
+    /// verifies the KB-JWT signature with the holder key found in the `cnf.jwk`
+    /// claim of the issuer-signed JWT, and validates the `typ` header and the
+    /// `iat`, `aud`, `nonce` and `sd_hash` claims, as defined in
+    /// [RFC 9901, Section 7.3].
+    ///
+    /// The verification fails if the KB-JWT or the `cnf.jwk` claim is missing.
+    /// Other confirmation methods are not supported.
+    ///
+    /// This does not check the `typ` header or the `aud` claim of the
+    /// issuer-signed JWT, and does not report an `exp` or `nbf` claim that the
+    /// holder did not disclose. It keeps no state, so the caller must accept
+    /// each nonce only once to prevent replay.
+    ///
+    /// The clock skew of `params` applies to the `iat`, `nbf` and `exp` claims
+    /// of both JWTs, but does not extend [`ExpectedKeyBinding::max_age`].
+    ///
+    /// Returns the revealed SD-JWT only if the presentation is valid. The inner
+    /// error means that a check failed. The outer error means that the
+    /// verification could not complete, or that a signature is wrong.
+    ///
+    /// [RFC 9901, Section 7.3]: <https://www.rfc-editor.org/rfc/rfc9901.html#section-7.3>
+    pub async fn decode_reveal_verify_kb<T, P>(
+        &'_ self,
+        params: P,
+        expected: ExpectedKeyBinding<'_>,
+    ) -> Result<Result<RevealedSdJwt<'_, T>, Invalid>, ProofValidationError>
+    where
+        T: ClaimSet + DeserializeOwned + ValidateClaims<P, JwsSignature>,
+        P: ResolverProvider<Resolver: JWKResolver> + DateTimeProvider,
+    {
+        let now = params.date_time();
+        let clock_skew = params.clock_skew();
+        let decoded = self.decode().map_err(ProofValidationError::input_data)?;
+        let holder_jwk = decoded.jwt.signing_bytes.payload.holder_jwk()?;
+
+        let (revealed, verification) = decoded.reveal_verify(params).await?;
+        if let Err(e) = verification {
+            return Ok(Err(e));
+        }
+
+        let Some(holder_jwk) = holder_jwk else {
+            return Ok(Err(InvalidClaims::other("missing `cnf.jwk` claim").into()));
+        };
+
+        let verification = self
+            .verify_kb(&holder_jwk, revealed.sd_alg, &expected, now, clock_skew)
+            .await?;
+
+        Ok(verification.map(|()| revealed))
     }
 }
 
@@ -638,7 +709,14 @@ impl<'a> PartsRef<'a> {
         decoded.reveal_any()
     }
 
-    /// Decode a compact SD-JWT.
+    /// Decodes and verifies a compact SD-JWT without revealing the concealed
+    /// claims.
+    ///
+    /// Checks the signature and the visible registered claims `exp`, `nbf` and
+    /// `iat` of the issuer-signed JWT, with the clock skew of `params`. A
+    /// registered claim that the issuer made selectively disclosable is not
+    /// checked, even when its disclosure is present: use
+    /// [`Self::decode_reveal_verify`] to check it.
     pub async fn decode_verify_concealed<P>(
         self,
         params: P,
@@ -659,6 +737,10 @@ impl<'a> PartsRef<'a> {
     /// claims.
     ///
     /// Returns the decoded JWT with the verification status.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn decode_reveal_verify_any<P>(
         self,
         params: P,
@@ -678,6 +760,10 @@ impl<'a> PartsRef<'a> {
     /// function instead.
     ///
     /// Returns the decoded JWT with the verification status.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn decode_reveal_verify<T, P>(
         self,
         params: P,
@@ -715,6 +801,17 @@ pub struct SdJwtPayload {
     /// Other claims.
     #[serde(flatten)]
     pub claims: serde_json::Map<String, Value>,
+}
+
+impl SdJwtPayload {
+    fn holder_jwk(&self) -> Result<Option<JWK>, ProofValidationError> {
+        self.claims
+            .get(CNF_CLAIM_NAME)
+            .and_then(|cnf| cnf.get("jwk"))
+            .map(JWK::deserialize)
+            .transpose()
+            .map_err(ProofValidationError::input_data)
+    }
 }
 
 impl JwsPayload for SdJwtPayload {
@@ -763,8 +860,11 @@ pub struct DecodedSdJwt<'a> {
 impl<'a> DecodedSdJwt<'a> {
     /// Verifies the decoded SD-JWT without revealing the concealed claims.
     ///
-    /// No revealing the claims means only the registered JWT claims will be
-    /// validated.
+    /// Checks the signature and the visible registered claims `exp`, `nbf` and
+    /// `iat` of the issuer-signed JWT, with the clock skew of `params`. A
+    /// registered claim that the issuer made selectively disclosable is not
+    /// checked, even when its disclosure is present: reveal the claims and
+    /// verify the [`RevealedSdJwt`] to check it.
     pub async fn verify_concealed<P>(&self, params: P) -> Result<Verification, ProofValidationError>
     where
         P: ResolverProvider<Resolver: JWKResolver> + DateTimeProvider,
@@ -779,6 +879,10 @@ impl<'a> DecodedSdJwt<'a> {
     /// method with `T` defining the custom claims.
     ///
     /// Returns the decoded JWT with the verification status.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn reveal_verify_any<P>(
         self,
         params: P,
@@ -800,6 +904,10 @@ impl<'a> DecodedSdJwt<'a> {
     /// [`Self::reveal_verify_any`] function instead.
     ///
     /// The `T` type parameter is the type of private claims.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn reveal_verify<T, P>(
         self,
         params: P,
@@ -900,6 +1008,10 @@ impl<'a, T> RevealedSdJwt<'a, T> {
     }
 
     /// Verifies the SD-JWT, validating the revealed claims.
+    ///
+    /// This does not check the KB-JWT, so a valid result does not prove that the
+    /// presenter is the holder. Use [`SdJwt::decode_reveal_verify_kb`] to require
+    /// key binding.
     pub async fn verify<P>(&self, params: P) -> Result<Verification, ProofValidationError>
     where
         T: ClaimSet + ValidateClaims<P, JwsSignature>,

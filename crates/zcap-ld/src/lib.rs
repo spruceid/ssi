@@ -558,6 +558,99 @@ mod tests {
         assert_eq!(by_value.clock_skew(), skew);
     }
 
+    /// An invocation whose proof has expired is refused, within the clock skew
+    /// of the verifier it is accepted.
+    #[async_std::test]
+    async fn expired_invocation() {
+        use ssi_data_integrity::ProofOptions;
+
+        let dk = VerificationMethodDIDResolver::new(ExampleDIDResolver::new());
+
+        let alice_vm = UriBuf::new("did:example:foo#key2".as_bytes().to_vec()).unwrap();
+        let alice = SingleSecretSigner::new(JWK {
+            key_id: Some(alice_vm.clone().into()),
+            ..serde_json::from_str(include_str!("../../../tests/ed25519-2020-10-18.json")).unwrap()
+        })
+        .into_local();
+        let bob_vm = UriBuf::new("did:example:bar#key1".as_bytes().to_vec()).unwrap();
+        let bob = SingleSecretSigner::new(JWK {
+            key_id: Some(bob_vm.clone().into()),
+            ..serde_json::from_str(include_str!("../../../tests/ed25519-2021-06-16.json")).unwrap()
+        })
+        .into_local();
+
+        let del: Delegation<(), DefaultProps<Actions>> = Delegation {
+            invoker: Some(bob_vm.clone()),
+            ..Delegation::new(
+                uri!("urn:a_urn").to_owned(),
+                uri!("kepler://alices_orbit").to_owned(),
+                DefaultProps::new(Some(Actions::Read)),
+            )
+        };
+        let inv: Invocation<DefaultProps<Actions>> = Invocation::new(
+            uri!("urn:a_different_urn").to_owned(),
+            DefaultProps::new(Some(Actions::Read)),
+        );
+
+        let ldpo_alice = ProofOptions::new(
+            "2024-02-13T16:25:26Z".parse().unwrap(),
+            alice_vm.clone().into_iri().into(),
+            ProofPurpose::CapabilityDelegation,
+            Default::default(),
+        );
+        let mut ldpo_bob = ProofOptions::new(
+            "2024-02-13T16:25:26Z".parse().unwrap(),
+            bob_vm.clone().into_iri().into(),
+            ProofPurpose::CapabilityInvocation,
+            Default::default(),
+        );
+        ldpo_bob.expires = Some("2024-03-01T00:00:00Z".parse().unwrap());
+
+        let signed_del = del
+            .sign(
+                AnySuite::pick(alice.secret(), ldpo_alice.verification_method.as_ref()).unwrap(),
+                &dk,
+                &alice,
+                ldpo_alice,
+                &[],
+            )
+            .await
+            .unwrap();
+        let signed_inv = inv
+            .sign(
+                AnySuite::pick(bob.secret(), ldpo_bob.verification_method.as_ref()).unwrap(),
+                &dk,
+                &bob,
+                ldpo_bob,
+                &signed_del.id,
+            )
+            .await
+            .unwrap();
+
+        let verify = |date_time: &str, skew_seconds: i64| {
+            let params = VerificationParameters::from_resolver(&dk)
+                .with_date_time(date_time.parse().unwrap())
+                .with_clock_skew(Duration::seconds(skew_seconds));
+            let signed_inv = &signed_inv;
+            let delegation = &signed_del.claims;
+            async move {
+                signed_inv
+                    .verify(InvocationVerifier::from_verifier(params, delegation))
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert_eq!(verify("2024-02-20T00:00:00Z", 0).await, Ok(()));
+        assert!(matches!(
+            verify("2024-03-01T00:00:30Z", 0).await,
+            Err(ssi_claims::Invalid::Proof(
+                ssi_claims::InvalidProof::Expired { .. }
+            ))
+        ));
+        assert_eq!(verify("2024-03-01T00:00:30Z", 60).await, Ok(()));
+    }
+
     #[async_std::test]
     async fn round_trip() {
         use ssi_data_integrity::ProofOptions;

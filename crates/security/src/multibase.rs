@@ -16,6 +16,22 @@ pub use multibase::{Base, Error};
 
 use crate::MULTIBASE;
 
+/// Maximum length, in bytes, of a base10, base36 or base58 multibase string accepted by
+/// [`Multibase::decode`].
+///
+/// Same value as `ssi_crypto::MAX_BASE58_INPUT_LEN`; this crate does not depend on
+/// `ssi-crypto`.
+const MAX_BASE58_INPUT_LEN: usize = 4096;
+
+/// Returns `true` for multibase prefixes whose decoding takes quadratic time: base10 (`9`),
+/// base36 (`k`, `K`) and base58 (`z`, `Z`) are decoded by a big-number base conversion.
+fn has_quadratic_base(value: &str) -> bool {
+    matches!(
+        value.as_bytes().first(),
+        Some(b'9' | b'k' | b'K' | b'z' | b'Z')
+    )
+}
+
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(transparent)]
 #[repr(transparent)]
@@ -30,7 +46,16 @@ impl Multibase {
         &self.0
     }
 
+    /// Decodes the multibase string.
+    ///
+    /// Base10, base36 and base58 strings (prefix `9`, `k`, `K`, `z` or `Z`) longer than 4096
+    /// bytes fail with [`Error::InvalidBaseString`] without being decoded, because decoding
+    /// those bases takes quadratic time. Other bases decode in linear time and have no length
+    /// limit here.
     pub fn decode(&self) -> Result<(Base, Vec<u8>), Error> {
+        if has_quadratic_base(&self.0) && self.0.len() > MAX_BASE58_INPUT_LEN {
+            return Err(Error::InvalidBaseString);
+        }
         multibase::decode(self)
     }
 }
@@ -235,5 +260,36 @@ where
                 context.into_iris(vocabulary, interpretation),
             )),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_base58_length_limit() {
+        let key = [0xab; 34];
+        let encoded = MultibaseBuf::encode(Base::Base58Btc, key);
+        assert_eq!(encoded.decode().unwrap(), (Base::Base58Btc, key.to_vec()));
+
+        let at_limit = format!("z{}", "1".repeat(MAX_BASE58_INPUT_LEN - 1));
+        assert_eq!(
+            Multibase::new(&at_limit).decode().unwrap(),
+            (Base::Base58Btc, vec![0; MAX_BASE58_INPUT_LEN - 1])
+        );
+
+        // base10, base36 and base58: every base decoded by a quadratic base conversion.
+        for prefix in ["9", "k", "K", "z", "Z"] {
+            let long = format!("{prefix}{}", "1".repeat(MAX_BASE58_INPUT_LEN));
+            assert!(matches!(
+                Multibase::new(&long).decode(),
+                Err(Error::InvalidBaseString)
+            ));
+        }
+
+        let data = vec![0xab; 3 * MAX_BASE58_INPUT_LEN];
+        let encoded = MultibaseBuf::encode(Base::Base64Url, &data);
+        assert_eq!(encoded.decode().unwrap(), (Base::Base64Url, data));
     }
 }

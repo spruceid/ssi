@@ -4,8 +4,7 @@ use iref::UriBuf;
 use rdf_types::{Interpretation, Vocabulary, VocabularyMut};
 use serde::{Deserialize, Serialize};
 use ssi_claims_core::{
-    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider,
-    Eip712TypesLoaderProvider, ResolverProvider, ValidateClaims,
+    ClaimsValidity, DateTimeProvider, Eip712TypesLoaderProvider, ResolverProvider, ValidateClaims,
 };
 use ssi_data_integrity::{
     ssi_rdf::{LdEnvironment, LinkedDataResource, LinkedDataSubject},
@@ -135,21 +134,23 @@ where
 {
     fn validate_claims(&self, env: &E, _proof: &P) -> ClaimsValidity {
         // TODO use `ssi`'s own VC DM v2.0 validation function once it's implemented.
-        if let Some(valid_from) = self.valid_from {
-            check_valid_from(env, valid_from.into())?;
-        }
-
-        if let Some(valid_until) = self.valid_until {
-            check_valid_until(env, valid_until.into())?;
-        }
-
-        Ok(())
+        crate::r#impl::check_validity_period(env, self.valid_from, self.valid_until)
     }
 }
 
-impl<E> ValidateJwsHeader<E> for BitstringStatusListCredential {
+/// Checks the JWT claims `iat`, `nbf` and `exp` of a JWT-secured list.
+impl<E: DateTimeProvider> ValidateJwsHeader<E> for BitstringStatusListCredential {
     fn validate_jws_header(&self, _env: &E, _header: &ssi_jws::Header) -> ClaimsValidity {
         Ok(())
+    }
+
+    fn validate_jws_signing_bytes(
+        &self,
+        env: &E,
+        header: &ssi_jws::Header,
+        signing_bytes: &[u8],
+    ) -> ClaimsValidity {
+        ssi_jwt::validate_jws_registered_claims(env, header, signing_bytes)
     }
 }
 

@@ -11,6 +11,7 @@ documentation = "https://docs.rs/ssi-tzkey/"
 [dependencies]
 ssi-jwk = { workspace = true, features = ["tezos"]}
 ssi-jws = { workspace = true, features = ["tezos"] }
+ssi-crypto.workspace = true
 ed25519-dalek.workspace = true
 thiserror.workspace = true
 bs58 = { workspace = true, features = ["check"] }

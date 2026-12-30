@@ -1,7 +1,8 @@
 use iref::{Iri, Uri};
 use ssi_claims_core::{
-    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider, InvalidClaims,
-    VerifiableClaims,
+    check_valid_from, check_valid_until,
+    chrono::{self, FixedOffset},
+    local_date_time_to_utc, ClaimsValidity, DateTimeProvider, InvalidClaims, VerifiableClaims,
 };
 use ssi_data_integrity::{CryptographicSuite, DataIntegrity};
 use static_iref::iri;
@@ -140,14 +141,43 @@ pub trait Credential {
         let issuance_date = self
             .issuance_date()
             .ok_or(InvalidClaims::MissingIssuanceDate)?;
-        check_valid_from(env, issuance_date.earliest().to_utc())?;
+        check_valid_from(
+            env,
+            date_to_utc(
+                "issuanceDate",
+                issuance_date,
+                FixedOffset::west_opt(MAX_OFFSET),
+            )?,
+        )?;
 
         if let Some(t) = self.expiration_date() {
-            check_valid_until(env, t.latest().to_utc())?;
+            check_valid_until(
+                env,
+                date_to_utc("expirationDate", t, FixedOffset::east_opt(MAX_OFFSET))?,
+            )?;
         }
 
         Ok(())
     }
+}
+
+/// Largest UTC offset allowed by XML Schema, in seconds (14 hours).
+const MAX_OFFSET: i32 = 14 * 60 * 60;
+
+/// Converts the credential date named `name` to UTC.
+///
+/// A date without an offset is read with `default_offset`: the furthest
+/// offset that makes the validity period shortest. A date that the offset
+/// moves out of the range of `DateTime<Utc>` is refused.
+fn date_to_utc(
+    name: &str,
+    date: DateTime,
+    default_offset: Option<FixedOffset>,
+) -> Result<chrono::DateTime<chrono::Utc>, InvalidClaims> {
+    date.offset
+        .or(default_offset)
+        .and_then(|offset| local_date_time_to_utc(date.date_time, offset))
+        .ok_or_else(|| InvalidClaims::other(format!("`{name}` date out of range")))
 }
 
 pub trait VerifiableCredential: Credential + VerifiableClaims {}
