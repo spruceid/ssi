@@ -42,7 +42,9 @@ pub enum Eip155Error {
 
 /// Convert an Ethereum address into a mixed-case Ethereum address using [EIP-55] checksum
 /// encoding.
-/// Input string must begin with "0x" and be in lowercase.
+/// Input string must be "0x" followed by exactly 40 lowercase hex digits
+/// (a 20-byte address); any other input returns [`Eip155Error::HexString`],
+/// or [`Eip155Error::ExpectedLowerCase`] if it contains uppercase letters.
 /// Output string begins with "0x".
 ///
 /// [EIP-55]: <https://github.com/ethereum/EIPs/blob/master/EIPS/eip-55.md>
@@ -50,6 +52,11 @@ pub fn eip55_checksum_addr(addr: &str) -> Result<String, Eip155Error> {
     let addr = addr.strip_prefix("0x").ok_or(Eip155Error::HexString)?;
     if addr.contains(|c: char| c.is_ascii_uppercase()) {
         return Err(Eip155Error::ExpectedLowerCase);
+    }
+    // The checksum uses one nibble of the 32-byte hash per character, so the
+    // address must have exactly 40 characters.
+    if addr.len() != 40 || !addr.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Eip155Error::HexString);
     }
     let eip55_hash = keccak(addr.as_bytes()).to_fixed_bytes();
     let checksummed_addr = addr
@@ -133,5 +140,26 @@ mod tests {
             eip55_checksum_addr("0xd1220a0cf47c7b9be7a2e6ba89f429762e7b9adb").unwrap(),
             "0xD1220A0cf47c7B9Be7A2E6BA89F429762e7b9aDb"
         );
+    }
+
+    #[test]
+    fn eip55_rejects_address_of_wrong_length() {
+        let long = format!("0x{}a", "0".repeat(64));
+        assert!(matches!(
+            eip55_checksum_addr(&long),
+            Err(Eip155Error::HexString)
+        ));
+        assert!(matches!(
+            eip55_checksum_addr("0x5aaeb6053f3e94c9b9a09f33669435e7ef1bea"),
+            Err(Eip155Error::HexString)
+        ));
+    }
+
+    #[test]
+    fn eip55_rejects_non_hex_address() {
+        assert!(matches!(
+            eip55_checksum_addr("0x5aaeb6053f3e94c9b9a09f33669435e7ef1beazz"),
+            Err(Eip155Error::HexString)
+        ));
     }
 }

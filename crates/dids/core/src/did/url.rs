@@ -680,7 +680,8 @@ impl DIDURL {
                         },
                         State::Fragment => match bytes.next() {
                             Some(b'%') => state = State::Pct1(Part::Fragment),
-                            Some(c) if is_pchar(c) || matches!(c, b'/' | b'?' | b'#') => (),
+                            // fragment = *( pchar / "/" / "?" ), RFC 3986 section 3.5.
+                            Some(c) if is_pchar(c) || matches!(c, b'/' | b'?') => (),
                             c => break Ok((i, c)),
                         },
                         State::Pct1(q) => match bytes.next() {
@@ -720,7 +721,13 @@ mod tests {
 
     #[test]
     fn parse_did_url_reject() {
-        let vectors: [&[u8]; 3] = [b"http:a:b", b"did::b", b"did:a:"];
+        let vectors: [&[u8]; 5] = [
+            b"http:a:b",
+            b"did::b",
+            b"did:a:",
+            b"did:example:x#a#b",
+            b"did:example:x?service=svc#a#b",
+        ];
 
         for input in vectors {
             assert!(DIDURL::new(input).is_err())

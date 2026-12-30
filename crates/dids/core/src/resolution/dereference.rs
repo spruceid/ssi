@@ -347,7 +347,14 @@ pub(crate) fn dereference_secondary_resource(
             if url.fragment().is_some() {
                 Err(DerefError::FragmentConflict)
             } else {
-                url.set_fragment(Some(fragment.as_str().try_into().unwrap()));
+                // The conversion is checked: only the fragment of a validated
+                // DID URL is always a valid IRI fragment, and a DID URL can
+                // also be built without validation.
+                let fragment = fragment
+                    .as_str()
+                    .try_into()
+                    .map_err(|e| DerefError::Resolution(Error::internal(e)))?;
+                url.set_fragment(Some(fragment));
                 Ok(DerefOutput::new(
                     Content::Url(url),
                     primary_deref_output.content_metadata,

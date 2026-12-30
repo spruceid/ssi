@@ -222,4 +222,37 @@ mod tests {
         let jwk2 = JWK::from_multicodec(&jwk_buf).unwrap();
         assert_eq!(jwk, jwk2);
     }
+
+    #[test]
+    #[cfg(feature = "secp256r1")]
+    fn from_multicodec_rejects_short_p256_private_key() {
+        let buf = MultiEncodedBuf::encode_bytes(ssi_multicodec::P256_PRIV, &[1]);
+        assert!(matches!(
+            JWK::from_multicodec(&buf),
+            Err(FromMulticodecError::Secp256r1Priv(Error::P256KeyLength(1)))
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "secp384r1")]
+    fn from_multicodec_rejects_short_p384_private_key() {
+        let buf = MultiEncodedBuf::encode_bytes(ssi_multicodec::P384_PRIV, &[1]);
+        assert!(matches!(
+            JWK::from_multicodec(&buf),
+            Err(FromMulticodecError::Secp384r1Priv(Error::P384KeyLength(1)))
+        ));
+    }
+
+    #[test]
+    #[cfg(feature = "secp384r1")]
+    fn to_multicodec_rejects_p384_coordinates_of_wrong_length() {
+        let jwk: JWK =
+            serde_json::from_str(r#"{"kty":"EC","crv":"P-384","x":"AA","y":"AA"}"#).unwrap();
+        assert!(matches!(
+            jwk.to_multicodec(),
+            Err(ToMulticodecError::InvalidInputKey(
+                Error::InvalidCoordinates
+            ))
+        ));
+    }
 }

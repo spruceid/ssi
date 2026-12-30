@@ -77,6 +77,18 @@ pub enum DecodeTezosPkError {
     JWK(#[from] ssi_jwk::Error),
 }
 
+/// Decodes a base58check Tezos key and strips its 4-byte prefix.
+///
+/// Returns [`DecodeTezosPkError::KeyPrefix`] if the decoded data is shorter
+/// than the prefix.
+fn decode_key_bytes(tz_pk: &str) -> Result<Vec<u8>, DecodeTezosPkError> {
+    let bytes = bs58::decode(tz_pk).with_check(None).into_vec()?;
+    bytes
+        .get(4..)
+        .map(<[u8]>::to_vec)
+        .ok_or(DecodeTezosPkError::KeyPrefix)
+}
+
 /// Parse a Tezos key string into a JWK.
 ///
 /// Fails with [`DecodeTezosPkError::KeyPrefix`] if the string is shorter than its 4-character
@@ -93,14 +105,12 @@ pub fn jwk_from_tezos_key(tz_pk: &str) -> Result<JWK, DecodeTezosPkError> {
             Algorithm::EdBlake2b,
             Params::OKP(OctetParams {
                 curve: "Ed25519".into(),
-                public_key: Base64urlUInt(
-                    bs58::decode(&tz_pk).with_check(None).into_vec()?[4..].to_owned(),
-                ),
+                public_key: Base64urlUInt(decode_key_bytes(tz_pk)?),
                 private_key: None,
             }),
         ),
         Some("edsk") => {
-            let sk_bytes = bs58::decode(&tz_pk).with_check(None).into_vec()?[4..].to_owned();
+            let sk_bytes = decode_key_bytes(tz_pk)?;
             let pk_bytes;
             {
                 let sk = ed25519_dalek::SigningKey::try_from(sk_bytes.as_slice())
@@ -117,12 +127,12 @@ pub fn jwk_from_tezos_key(tz_pk: &str) -> Result<JWK, DecodeTezosPkError> {
             )
         }
         Some("sppk") => {
-            let pk_bytes = bs58::decode(&tz_pk).with_check(None).into_vec()?[4..].to_owned();
+            let pk_bytes = decode_key_bytes(tz_pk)?;
             let jwk = ssi_jwk::secp256k1_parse(&pk_bytes)?;
             (Algorithm::ESBlake2bK, jwk.params)
         }
         Some("p2pk") => {
-            let pk_bytes = bs58::decode(&tz_pk).with_check(None).into_vec()?[4..].to_owned();
+            let pk_bytes = decode_key_bytes(tz_pk)?;
             let jwk = ssi_jwk::p256_parse(&pk_bytes)?;
             (Algorithm::ESBlake2b, jwk.params)
         }
@@ -287,6 +297,20 @@ mod tests {
                 4097
             ))
         ));
+    }
+
+    #[test]
+    fn decode_key_bytes_rejects_payload_shorter_than_prefix() {
+        // Valid base58check encodings of 0 and 3 byte payloads.
+        for input in [
+            "3QJmnh",
+            &bs58::encode([13, 15, 37]).with_check().into_string(),
+        ] {
+            assert!(matches!(
+                decode_key_bytes(input),
+                Err(DecodeTezosPkError::KeyPrefix)
+            ));
+        }
     }
 
     #[test]

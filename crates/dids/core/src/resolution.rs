@@ -234,7 +234,8 @@ pub trait DIDResolver {
     ) -> Result<DerefOutput<PrimaryContent>, DerefError> {
         // 2
         resolve_options.extend(match primary_did_url.query() {
-            Some(query) => serde_urlencoded::from_str(query.as_str()).unwrap(),
+            Some(query) => serde_urlencoded::from_str(query.as_str())
+                .map_err(|_| DerefError::Resolution(Error::InvalidOptions))?,
             None => Options::default(),
         });
 
@@ -538,5 +539,55 @@ pub struct Metadata {
 impl Metadata {
     pub fn from_content_type(content_type: Option<String>) -> Self {
         Self { content_type }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{did, DIDURLBuf};
+
+    const DOC: &str = r#"{
+        "@context": "https://www.w3.org/ns/did/v1",
+        "id": "did:example:x",
+        "service": [{
+            "id": "did:example:x#svc",
+            "type": "X",
+            "serviceEndpoint": "https://example.com/"
+        }]
+    }"#;
+
+    fn resolver() -> StaticDIDResolver {
+        let mut r = StaticDIDResolver::new();
+        r.insert(
+            did!("did:example:x").to_owned(),
+            Output::from_content(
+                DOC.as_bytes().to_vec(),
+                Some(representation::MediaType::JsonLd.into()),
+            ),
+        );
+        r
+    }
+
+    #[async_std::test]
+    async fn dereference_rejects_invalid_query_options() {
+        let url = DIDURL::new(b"did:example:x?accept=x").unwrap();
+        let result = resolver().dereference(url).await;
+        assert!(matches!(
+            result,
+            Err(DerefError::Resolution(Error::InvalidOptions))
+        ));
+    }
+
+    #[async_std::test]
+    async fn dereference_service_endpoint_with_fragment() {
+        let url = DIDURLBuf::from_string("did:example:x?service=svc#frag".to_owned()).unwrap();
+        let output = resolver().dereference(&url).await.unwrap();
+        match output.content {
+            Content::Url(url) => {
+                assert_eq!(url.as_str(), "https://example.com/?service=svc#frag")
+            }
+            other => panic!("unexpected content: {other:?}"),
+        }
     }
 }
