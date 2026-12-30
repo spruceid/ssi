@@ -17,9 +17,12 @@ pub async fn retrieve_did_manager(tzkt_url: &Uri, address: &str) -> Result<Optio
     let client = reqwest::Client::builder()
         .build()
         .map_err(Error::internal)?;
-    let url = Url::parse(tzkt_url).unwrap();
+    let url = Url::parse(tzkt_url).map_err(|_| Error::InvalidOptions)?;
     let contracts: Vec<String> = client
-        .get(url.join("/v1/contracts").unwrap())
+        .get(
+            url.join("/v1/contracts")
+                .map_err(|_| Error::InvalidOptions)?,
+        )
         .query(&[
             ("creator", address),
             ("sort", "lastActivity"),
@@ -67,11 +70,11 @@ pub async fn execute_service_view(
         .default_headers(headers)
         .build()
         .map_err(Error::internal)?;
-    let url = Url::parse(tzkt_url).unwrap();
+    let url = Url::parse(tzkt_url).map_err(|_| Error::InvalidOptions)?;
     let service_result: ServiceResult = client
         .get(
             url.join(&format!("/v1/contracts/{contract}/storage"))
-                .map_err(Error::internal)?,
+                .map_err(|_| Error::InvalidOptions)?,
         )
         .send()
         .await
@@ -99,11 +102,11 @@ pub async fn execute_auth_view(tzkt_url: &str, contract: &str) -> Result<DIDURLB
     let client = reqwest::Client::builder()
         .build()
         .map_err(Error::internal)?;
-    let url = Url::parse(tzkt_url).unwrap();
+    let url = Url::parse(tzkt_url).map_err(|_| Error::InvalidOptions)?;
     let auth_result: AuthResult = client
         .get(
             url.join(&format!("/v1/contracts/{}/storage", contract))
-                .map_err(Error::internal)?,
+                .map_err(|_| Error::InvalidOptions)?,
         )
         .send()
         .await

@@ -529,19 +529,18 @@ impl VerificationMethodType {
     }
 }
 
+/// Decodes a base58check Tezos public key and strips its 4-byte prefix.
 fn decode_public_key(public_key: &str) -> Result<Vec<u8>, UpdateError> {
+    let invalid = || UpdateError::InvalidPublicKeyEncoding(public_key.to_owned());
     // Base58 decoding takes quadratic time: refuse long input before decoding.
     if public_key.len() > ssi_crypto::MAX_BASE58_INPUT_LEN {
-        return Err(UpdateError::InvalidPublicKeyEncoding(public_key.to_owned()));
+        return Err(invalid());
     }
-    Ok(bs58::decode(public_key)
+    let bytes = bs58::decode(public_key)
         .with_check(None)
         .into_vec()
-        .map_err(|_| {
-            // Couldn't decode public key
-            UpdateError::InvalidPublicKeyEncoding(public_key.to_owned())
-        })?[4..]
-        .to_vec())
+        .map_err(|_| invalid())?;
+    bytes.get(4..).map(<[u8]>::to_vec).ok_or_else(invalid)
 }
 
 #[derive(Deserialize)]
@@ -1491,5 +1490,42 @@ mod tests {
         let too_long = format!("{at_limit} ");
         let err = resolve_tz1_with_updates(too_long).await.unwrap_err();
         assert!(matches!(err, Error::InvalidOptions), "{err:?}");
+    }
+
+    #[test]
+    fn decode_public_key_rejects_short_payload() {
+        // Valid base58check encoding of an empty payload.
+        assert!(matches!(
+            decode_public_key("3QJmnh"),
+            Err(UpdateError::InvalidPublicKeyEncoding(_))
+        ));
+    }
+
+    async fn resolve_with_tzkt_url(did: &str, tzkt_url: &str) -> Result<Output, Error> {
+        let mut options = resolution::Options::default();
+        options.parameters.additional.insert(
+            "tzkt_url".to_owned(),
+            Parameter::String(tzkt_url.to_owned()),
+        );
+        let did = DIDBuf::from_string(did.to_owned()).unwrap();
+        DIDTZ.resolve_with(&did, options).await
+    }
+
+    #[tokio::test]
+    async fn resolution_rejects_unusable_tzkt_url() {
+        for did in [
+            "did:tz:tz1giDGsifWB9q9siekCKQaJKrmC9da5M43J",
+            "did:tz:KT1ACXxefCq3zVG9cth4whZqS1XYK9Qsn8Gi",
+        ] {
+            for tzkt_url in ["http://a:99999", "urn:x"] {
+                assert!(
+                    matches!(
+                        resolve_with_tzkt_url(did, tzkt_url).await,
+                        Err(Error::InvalidOptions)
+                    ),
+                    "{did} with {tzkt_url}"
+                );
+            }
+        }
     }
 }

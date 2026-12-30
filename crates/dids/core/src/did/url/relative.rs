@@ -358,7 +358,8 @@ impl RelativeDIDURL {
                 },
                 State::Fragment => match bytes.next() {
                     Some(b'%') => state = State::Pct1(Part::Fragment),
-                    Some(c) if is_pchar(c) || matches!(c, b'/' | b'?' | b'#') => (),
+                    // fragment = *( pchar / "/" / "?" ), RFC 3986 section 3.5.
+                    Some(c) if is_pchar(c) || matches!(c, b'/' | b'?') => (),
                     c => break Ok((i, c)),
                 },
                 State::Pct1(q) => match bytes.next() {
@@ -372,6 +373,29 @@ impl RelativeDIDURL {
             }
 
             i += 1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_relative_did_url_accept() {
+        let vectors: [&[u8]; 4] = [b"#key-1", b"/path?query#frag", b"?a=b", b"#a/b?c"];
+
+        for input in vectors {
+            RelativeDIDURL::new(input).unwrap();
+        }
+    }
+
+    #[test]
+    fn parse_relative_did_url_reject_hash_in_fragment() {
+        let vectors: [&[u8]; 2] = [b"#a#b", b"/path?query#a#b"];
+
+        for input in vectors {
+            assert!(RelativeDIDURL::new(input).is_err())
         }
     }
 }

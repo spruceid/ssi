@@ -984,6 +984,9 @@ impl From<p256::PublicKey> for JWK {
 
 #[cfg(feature = "secp256r1")]
 fn p256_parse_private(data: &[u8]) -> Result<JWK, Error> {
+    if data.len() != 32 {
+        return Err(Error::P256KeyLength(data.len()));
+    }
     let k = p256::SecretKey::from_bytes(data.into())?;
     let jwk = JWK {
         params: Params::EC(ECParams::from(&k)),
@@ -1035,6 +1038,9 @@ impl From<p384::PublicKey> for JWK {
 
 #[cfg(feature = "secp384r1")]
 fn p384_parse_private(data: &[u8]) -> Result<JWK, Error> {
+    if data.len() != 48 {
+        return Err(Error::P384KeyLength(data.len()));
+    }
     let k = p384::SecretKey::from_bytes(data.into())?;
     let jwk = JWK {
         params: Params::EC(ECParams::from(&k)),
@@ -1065,16 +1071,19 @@ pub fn serialize_p256(params: &ECParams) -> Result<Vec<u8>, Error> {
     // TODO: check that curve is P-256
     use p256::elliptic_curve::{sec1::EncodedPoint, FieldBytes};
 
-    #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
-    let x = FieldBytes::<p256::NistP256>::from_slice(
-        &params.x_coordinate.as_ref().ok_or(Error::MissingPoint)?.0,
-    );
+    // Each coordinate must be exactly one field element (32 bytes).
+    let coordinate = |c: &Option<Base64urlUInt>| -> Result<FieldBytes<p256::NistP256>, Error> {
+        let bytes = &c.as_ref().ok_or(Error::MissingPoint)?.0;
+        if bytes.len() != 32 {
+            return Err(Error::InvalidCoordinates);
+        }
+        #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
+        Ok(*FieldBytes::<p256::NistP256>::from_slice(bytes))
+    };
 
-    #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
-    let y = FieldBytes::<p256::NistP256>::from_slice(
-        &params.y_coordinate.as_ref().ok_or(Error::MissingPoint)?.0,
-    );
-    let encoded_point = EncodedPoint::<p256::NistP256>::from_affine_coordinates(x, y, true);
+    let x = coordinate(&params.x_coordinate)?;
+    let y = coordinate(&params.y_coordinate)?;
+    let encoded_point = EncodedPoint::<p256::NistP256>::from_affine_coordinates(&x, &y, true);
     let pk_compressed_bytes = encoded_point.to_bytes();
     Ok(pk_compressed_bytes.to_vec())
 }
@@ -1084,15 +1093,20 @@ pub fn serialize_p256(params: &ECParams) -> Result<Vec<u8>, Error> {
 pub fn serialize_p384(params: &ECParams) -> Result<Vec<u8>, Error> {
     // TODO: check that curve is P-384
     use p384::elliptic_curve::{sec1::EncodedPoint, FieldBytes};
-    #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
-    let x = FieldBytes::<p384::NistP384>::from_slice(
-        &params.x_coordinate.as_ref().ok_or(Error::MissingPoint)?.0,
-    );
-    #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
-    let y = FieldBytes::<p384::NistP384>::from_slice(
-        &params.y_coordinate.as_ref().ok_or(Error::MissingPoint)?.0,
-    );
-    let encoded_point = EncodedPoint::<p384::NistP384>::from_affine_coordinates(x, y, true);
+
+    // Each coordinate must be exactly one field element (48 bytes).
+    let coordinate = |c: &Option<Base64urlUInt>| -> Result<FieldBytes<p384::NistP384>, Error> {
+        let bytes = &c.as_ref().ok_or(Error::MissingPoint)?.0;
+        if bytes.len() != 48 {
+            return Err(Error::InvalidCoordinates);
+        }
+        #[allow(deprecated)] // TODO upgrade `digest` crate when possible.
+        Ok(*FieldBytes::<p384::NistP384>::from_slice(bytes))
+    };
+
+    let x = coordinate(&params.x_coordinate)?;
+    let y = coordinate(&params.y_coordinate)?;
+    let encoded_point = EncodedPoint::<p384::NistP384>::from_affine_coordinates(&x, &y, true);
     let pk_compressed_bytes = encoded_point.to_bytes();
     Ok(pk_compressed_bytes.to_vec())
 }

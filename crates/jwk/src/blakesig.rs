@@ -103,4 +103,15 @@ mod tests {
         // https://github.com/murbard/pytezos/blob/a228a67fbc94b11dd7dbc7ff0df9e996d0ff5f01tests/test_crypto.py#L34
         assert_eq!(hash, "tz3agP9LGe2cXmKQyYn6T68BHKjjktDbbSWX");
     }
+
+    #[cfg(feature = "p256")]
+    #[test]
+    fn hash_tz3_rejects_coordinates_of_wrong_length() {
+        let jwk: JWK =
+            serde_json::from_str(r#"{"kty":"EC","crv":"P-256","x":"AA","y":"AA"}"#).unwrap();
+        assert!(matches!(
+            hash_public_key(&jwk),
+            Err(Error::InvalidCoordinates)
+        ));
+    }
 }
