@@ -1,5 +1,5 @@
 use iref::Uri;
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims};
+use ssi_claims_core::{check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider};
 use xsd_types::DateTimeStamp;
 
 use super::{AnyInternationalString, RelatedResource};
@@ -192,20 +192,12 @@ pub trait Credential: MaybeIdentified {
     where
         E: DateTimeProvider,
     {
-        let now = env.date_time();
-
-        if let Some(valid_from) = self.valid_from().map(Into::into) {
-            if valid_from > now {
-                // Credential is issued in the future!
-                return Err(InvalidClaims::Premature { now, valid_from });
-            }
+        if let Some(valid_from) = self.valid_from() {
+            check_valid_from(env, valid_from.into())?;
         }
 
-        if let Some(valid_until) = self.valid_until().map(Into::into) {
-            if now >= valid_until {
-                // Credential has expired.
-                return Err(InvalidClaims::Expired { now, valid_until });
-            }
+        if let Some(valid_until) = self.valid_until() {
+            check_valid_until(env, valid_until.into())?;
         }
 
         Ok(())

@@ -1,5 +1,5 @@
 use crate::{DateTimeProvider, ResolverProvider};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use ssi_eip712::Eip712TypesLoaderProvider;
 use ssi_json_ld::JsonLdLoaderProvider;
 
@@ -35,6 +35,10 @@ pub struct VerificationParameters<R, L1 = ssi_json_ld::ContextLoader, L2 = ()> {
     ///
     /// If `None`, the current date time is used.
     pub date_time: Option<DateTime<Utc>>,
+
+    /// Clock skew tolerated when checking validity periods (see
+    /// [`DateTimeProvider::clock_skew`]). Defaults to zero.
+    pub clock_skew: Duration,
 }
 
 impl<R> VerificationParameters<R> {
@@ -44,6 +48,7 @@ impl<R> VerificationParameters<R> {
             json_ld_loader: ssi_json_ld::ContextLoader::default(),
             eip712_types_loader: (),
             date_time: None,
+            clock_skew: Duration::zero(),
         }
     }
 }
@@ -54,12 +59,19 @@ impl<R, L1, L2> VerificationParameters<R, L1, L2> {
         self
     }
 
+    /// Sets the clock skew tolerated when checking validity periods.
+    pub fn with_clock_skew(mut self, clock_skew: Duration) -> Self {
+        self.clock_skew = clock_skew;
+        self
+    }
+
     pub fn with_json_ld_loader<L>(self, loader: L) -> VerificationParameters<R, L, L2> {
         VerificationParameters {
             resolver: self.resolver,
             json_ld_loader: loader,
             eip712_types_loader: self.eip712_types_loader,
             date_time: self.date_time,
+            clock_skew: self.clock_skew,
         }
     }
 
@@ -69,6 +81,7 @@ impl<R, L1, L2> VerificationParameters<R, L1, L2> {
             json_ld_loader: self.json_ld_loader,
             eip712_types_loader: loader,
             date_time: self.date_time,
+            clock_skew: self.clock_skew,
         }
     }
 }
@@ -102,5 +115,9 @@ impl<R, L1, L2: ssi_eip712::TypesLoader> Eip712TypesLoaderProvider
 impl<R, L1, L2> DateTimeProvider for VerificationParameters<R, L1, L2> {
     fn date_time(&self) -> DateTime<Utc> {
         self.date_time.unwrap_or_else(Utc::now)
+    }
+
+    fn clock_skew(&self) -> Duration {
+        self.clock_skew
     }
 }

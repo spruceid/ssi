@@ -59,11 +59,22 @@ impl<T: Serialize> JwsPayload for JoseVc<T> {
     }
 }
 
-impl<E, T> ValidateJwsHeader<E> for JoseVc<T> {
+impl<E: DateTimeProvider, T> ValidateJwsHeader<E> for JoseVc<T> {
     fn validate_jws_header(&self, _env: &E, _header: &ssi_jws::Header) -> ClaimsValidity {
         // There are no formal obligations about `typ` and `cty`.
         // It SHOULD be `vc-ld+jwt` and `vc`, but it does not MUST.
         Ok(())
+    }
+
+    /// Validates the JWT claims `iat`, `nbf` and `exp` of the signed payload,
+    /// if any.
+    fn validate_jws_signing_bytes(
+        &self,
+        env: &E,
+        header: &ssi_jws::Header,
+        signing_bytes: &[u8],
+    ) -> ClaimsValidity {
+        super::validate_jwt_validity_claims(env, header, signing_bytes)
     }
 }
 
@@ -206,5 +217,61 @@ mod tests {
         let enveloped = JoseVc(vc).sign_into_enveloped(&key).await.unwrap();
         let jws = JwsVec::new(enveloped.id.decoded_data().unwrap().into_owned()).unwrap();
         verify(&jws, &key).await
+    }
+
+    /// Signs a JOSE VC whose payload carries the given JWT claims and verifies
+    /// it at 2025-01-01T00:00:00Z.
+    async fn verify_with_claims(claims: serde_json::Value) -> Result<(), ssi_claims_core::Invalid> {
+        use ssi_jws::JwsPayload;
+
+        let mut vc = json!({
+            "@context": ["https://www.w3.org/ns/credentials/v2"],
+            "type": ["VerifiableCredential"],
+            "issuer": "https://issuer.example",
+            "credentialSubject": { "id": "did:example:subject" }
+        });
+        vc.as_object_mut()
+            .unwrap()
+            .extend(claims.as_object().unwrap().clone());
+        let vc: JsonCredential = serde_json::from_value(vc).unwrap();
+
+        let key = JWK::generate_p256();
+        let jws = JoseVc(vc).sign(&key).await.unwrap();
+        let params = VerificationParameters::from_resolver(&key)
+            .with_date_time("2025-01-01T00:00:00Z".parse().unwrap());
+        JoseVc::decode_any(&jws)
+            .unwrap()
+            .verify(params)
+            .await
+            .unwrap()
+    }
+
+    #[async_std::test]
+    async fn jose_vc_validity_claims() {
+        use ssi_claims_core::{Invalid, InvalidClaims};
+
+        const NOW: i64 = 1_735_689_600;
+
+        assert_eq!(verify_with_claims(json!({})).await, Ok(()));
+        assert_eq!(
+            verify_with_claims(json!({ "iat": NOW - 10, "nbf": NOW - 10, "exp": NOW + 10 })).await,
+            Ok(())
+        );
+        assert!(matches!(
+            verify_with_claims(json!({ "exp": NOW })).await,
+            Err(Invalid::Claims(InvalidClaims::Expired { .. }))
+        ));
+        assert!(matches!(
+            verify_with_claims(json!({ "nbf": NOW + 10 })).await,
+            Err(Invalid::Claims(InvalidClaims::Premature { .. }))
+        ));
+        assert!(matches!(
+            verify_with_claims(json!({ "iat": NOW + 10 })).await,
+            Err(Invalid::Claims(InvalidClaims::Premature { .. }))
+        ));
+        assert!(matches!(
+            verify_with_claims(json!({ "exp": i64::MAX })).await,
+            Err(Invalid::Claims(InvalidClaims::Other(_)))
+        ));
     }
 }

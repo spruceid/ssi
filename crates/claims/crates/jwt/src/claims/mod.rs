@@ -1,7 +1,6 @@
 mod registered;
 use std::borrow::Cow;
 
-use chrono::Utc;
 pub use registered::*;
 mod mixed;
 pub use mixed::*;
@@ -10,7 +9,9 @@ pub use matching::*;
 mod any;
 pub use any::*;
 use serde::{de::DeserializeOwned, Serialize};
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims};
+use ssi_claims_core::{
+    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider, InvalidClaims,
+};
 
 #[derive(Debug, thiserror::Error)]
 #[error("invalid claim value")]
@@ -55,30 +56,19 @@ pub trait ClaimSet {
     where
         E: DateTimeProvider,
     {
-        let now = env.date_time();
-
         if let Some(iat) = self.try_get::<IssuedAt>().map_err(InvalidClaims::other)? {
-            let valid_from: chrono::DateTime<Utc> = iat.0.into();
-            if valid_from > now {
-                return Err(InvalidClaims::Premature { now, valid_from });
-            }
+            check_valid_from(env, iat.0.to_date_time())?;
         }
 
         if let Some(nbf) = self.try_get::<NotBefore>().map_err(InvalidClaims::other)? {
-            let valid_from: chrono::DateTime<Utc> = nbf.0.into();
-            if valid_from > now {
-                return Err(InvalidClaims::Premature { now, valid_from });
-            }
+            check_valid_from(env, nbf.0.to_date_time())?;
         }
 
         if let Some(exp) = self
             .try_get::<ExpirationTime>()
             .map_err(InvalidClaims::other)?
         {
-            let valid_until: chrono::DateTime<Utc> = exp.0.into();
-            if valid_until <= now {
-                return Err(InvalidClaims::Expired { now, valid_until });
-            }
+            check_valid_until(env, exp.0.to_date_time())?;
         }
 
         Ok(())
@@ -140,5 +130,54 @@ impl ClaimKind<&str> {
 impl hashbrown::Equivalent<ClaimKind<String>> for ClaimKind<&str> {
     fn equivalent(&self, key: &ClaimKind<String>) -> bool {
         *self == key.as_ref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{Duration, TimeZone, Utc};
+    use ssi_claims_core::{ValidateClaims, VerificationParameters};
+
+    const NOW: i64 = 1_735_689_600; // 2025-01-01T00:00:00Z
+
+    fn params(skew_seconds: i64) -> VerificationParameters<()> {
+        VerificationParameters::from_resolver(())
+            .with_date_time(Utc.timestamp_opt(NOW, 0).unwrap())
+            .with_clock_skew(Duration::seconds(skew_seconds))
+    }
+
+    fn validate(claims: serde_json::Value, skew_seconds: i64) -> ClaimsValidity {
+        let claims: AnyClaims = serde_json::from_value(claims).unwrap();
+        claims.validate_claims(&params(skew_seconds), &())
+    }
+
+    #[test]
+    fn registered_claims_respect_clock_skew() {
+        assert!(matches!(
+            validate(serde_json::json!({ "exp": NOW - 30 }), 0),
+            Err(InvalidClaims::Expired { .. })
+        ));
+        assert_eq!(validate(serde_json::json!({ "exp": NOW - 30 }), 60), Ok(()));
+
+        for claim in ["nbf", "iat"] {
+            assert!(matches!(
+                validate(serde_json::json!({ claim: NOW + 30 }), 0),
+                Err(InvalidClaims::Premature { .. })
+            ));
+            assert_eq!(validate(serde_json::json!({ claim: NOW + 30 }), 60), Ok(()));
+        }
+    }
+
+    #[test]
+    fn out_of_range_registered_claims_are_invalid() {
+        for claim in ["exp", "nbf", "iat"] {
+            for value in [serde_json::json!(1e300), serde_json::json!(i64::MAX)] {
+                assert!(matches!(
+                    validate(serde_json::json!({ claim: value }), 0),
+                    Err(InvalidClaims::Other(_))
+                ));
+            }
+        }
     }
 }

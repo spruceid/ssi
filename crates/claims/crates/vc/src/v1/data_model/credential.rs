@@ -1,5 +1,8 @@
 use iref::{Iri, Uri};
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims, VerifiableClaims};
+use ssi_claims_core::{
+    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider, InvalidClaims,
+    VerifiableClaims,
+};
 use ssi_data_integrity::{CryptographicSuite, DataIntegrity};
 use static_iref::iri;
 use xsd_types::DateTime;
@@ -134,24 +137,13 @@ pub trait Credential {
     where
         E: DateTimeProvider,
     {
-        let now = env.date_time();
-
         let issuance_date = self
             .issuance_date()
             .ok_or(InvalidClaims::MissingIssuanceDate)?;
-
-        let valid_from = issuance_date.earliest().to_utc();
-        if valid_from > now {
-            // Credential is issued in the future!
-            return Err(InvalidClaims::Premature { now, valid_from });
-        }
+        check_valid_from(env, issuance_date.earliest().to_utc())?;
 
         if let Some(t) = self.expiration_date() {
-            let valid_until = t.latest().to_utc();
-            if now >= valid_until {
-                // Credential has expired.
-                return Err(InvalidClaims::Expired { now, valid_until });
-            }
+            check_valid_until(env, t.latest().to_utc())?;
         }
 
         Ok(())

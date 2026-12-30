@@ -1,7 +1,10 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims, ValidateClaims};
+use ssi_claims_core::{
+    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider, InvalidClaims,
+    ValidateClaims,
+};
 use ssi_jwk::Algorithm;
 use ssi_jws::{JwsPayload, ValidateJwsHeader};
 use ssi_jwt::{Claim, ExpirationTime, IssuedAt, Nonce, NotBefore};
@@ -81,16 +84,14 @@ where
     E: DateTimeProvider,
 {
     fn validate_claims(&self, params: &E, _proof: &P) -> ClaimsValidity {
-        let now = params.date_time();
-
-        self.iat.verify(now)?;
+        check_valid_from(params, self.iat.0.to_date_time())?;
 
         if let Some(nbf) = &self.nbf {
-            nbf.verify(now)?;
+            check_valid_from(params, nbf.0.to_date_time())?;
         }
 
         if let Some(exp) = &self.exp {
-            exp.verify(now)?;
+            check_valid_until(params, exp.0.to_date_time())?;
         }
 
         Ok(())

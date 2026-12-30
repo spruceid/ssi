@@ -4,8 +4,8 @@ use iref::UriBuf;
 use rdf_types::{Interpretation, Vocabulary, VocabularyMut};
 use serde::{Deserialize, Serialize};
 use ssi_claims_core::{
-    ClaimsValidity, DateTimeProvider, Eip712TypesLoaderProvider, InvalidClaims, ResolverProvider,
-    ValidateClaims,
+    check_valid_from, check_valid_until, ClaimsValidity, DateTimeProvider,
+    Eip712TypesLoaderProvider, ResolverProvider, ValidateClaims,
 };
 use ssi_data_integrity::{
     ssi_rdf::{LdEnvironment, LinkedDataResource, LinkedDataSubject},
@@ -132,24 +132,12 @@ where
 {
     fn validate_claims(&self, env: &E, _proof: &P) -> ClaimsValidity {
         // TODO use `ssi`'s own VC DM v2.0 validation function once it's implemented.
-        let now = env.date_time();
-
         if let Some(valid_from) = self.valid_from {
-            if now < valid_from {
-                return Err(InvalidClaims::Premature {
-                    now,
-                    valid_from: valid_from.into(),
-                });
-            }
+            check_valid_from(env, valid_from.into())?;
         }
 
         if let Some(valid_until) = self.valid_until {
-            if now > valid_until {
-                return Err(InvalidClaims::Expired {
-                    now,
-                    valid_until: valid_until.into(),
-                });
-            }
+            check_valid_until(env, valid_until.into())?;
         }
 
         Ok(())
