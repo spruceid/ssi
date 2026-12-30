@@ -83,19 +83,6 @@ impl StatusSize {
         })
     }
 
-    /// Returns the position of the last bit of the status at `index`.
-    ///
-    /// Returns `None` if the bit position does not fit in a `usize`.
-    fn last_of(&self, index: usize) -> Option<Offset> {
-        let bit_offset = (self.0 as usize)
-            .checked_mul(index)?
-            .checked_add(self.0 as usize - 1)?;
-        Some(Offset {
-            byte: bit_offset / 8,
-            bit: bit_offset % 8,
-        })
-    }
-
     fn mask(&self) -> u8 {
         if self.0 == 8 {
             0xff
@@ -505,10 +492,6 @@ impl BitString {
     ///
     /// Returns `None` if the status at `index` does not fit in the bit-string.
     pub fn get(&self, status_size: StatusSize, index: usize) -> Option<u8> {
-        if status_size.last_of(index)?.byte >= self.0.len() {
-            return None;
-        }
-
         let offset = status_size.offset_of(index)?;
         let (high_shift, low_shift) = offset.left_shift(status_size);
 
@@ -554,10 +537,7 @@ impl BitString {
         index: usize,
         value: u8,
     ) -> Result<u8, Overflow> {
-        let last = status_size.last_of(index).ok_or(Overflow::Index(index))?;
-        if last.byte >= self.0.len() {
-            return Err(Overflow::Index(index));
-        }
+        let old_value = self.get(status_size, index).ok_or(Overflow::Index(index))?;
 
         let mask = status_size.mask();
         let masked_value = value & mask;
@@ -567,10 +547,6 @@ impl BitString {
 
         let offset = status_size.offset_of(index).ok_or(Overflow::Index(index))?;
         let (high_shift, low_shift) = offset.left_shift(status_size);
-
-        let old_value = self
-            .get_at(status_size, offset.byte, high_shift, low_shift)
-            .ok_or(Overflow::Index(index))?;
 
         self.0[offset.byte] &= !mask.overflowing_signed_shl(high_shift).0; // clear high
         self.0[offset.byte] |= masked_value.overflowing_signed_shl(high_shift).0; // set high
@@ -808,9 +784,11 @@ mod prefixed_hexadecimal {
 mod tests {
     use rand::{rngs::StdRng, RngCore, SeedableRng};
 
-    use crate::Overflow;
+    use crate::{Overflow, StatusMap};
 
-    use super::{BitString, SizedBitString, StatusSize};
+    use super::{
+        BitString, BitstringStatusListEntry, SizedBitString, StatusList, StatusSize, TimeToLive,
+    };
 
     fn random_bit_string(
         rng: &mut StdRng,
@@ -967,6 +945,32 @@ mod tests {
     }
 
     #[test]
+    fn get_and_set_need_every_byte_of_the_status() {
+        for bits in 1..=8u8 {
+            let status_size: StatusSize = bits.try_into().unwrap();
+            for len in 0..=4 {
+                for index in 0..=33 {
+                    let mut bit_string = BitString::from_bytes(vec![0xff; len]);
+                    let mask = status_size.mask();
+                    if (index + 1) * bits as usize <= len * 8 {
+                        assert_eq!(bit_string.get(status_size, index), Some(mask));
+                        assert_eq!(bit_string.set(status_size, index, 0), Ok(mask));
+                        assert_eq!(bit_string.get(status_size, index), Some(0));
+                    } else {
+                        assert_eq!(bit_string.get(status_size, index), None);
+                        // The index is checked before the value.
+                        assert_eq!(
+                            bit_string.set(status_size, index, 0xff),
+                            Err(Overflow::Index(index))
+                        );
+                        assert_eq!(bit_string.into_bytes(), vec![0xff; len]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn get_rejects_index_whose_bit_offset_overflows() {
         let bit_string = BitString::from_bytes(vec![0xff; 4]);
         let status_size: StatusSize = 3u8.try_into().unwrap();
@@ -987,6 +991,24 @@ mod tests {
         // offset of the status does not fit in a `usize`.
         let index = 1usize << (usize::BITS - 3);
         assert_eq!(bit_string.get(status_size, index), None);
+    }
+
+    #[test]
+    fn get_entry_finds_no_status_when_the_bit_offset_is_past_usize_max() {
+        // `8 * index` is `2^usize::BITS`, one more than `usize::MAX`, so the bit
+        // offset of the status does not fit in a `usize`.
+        let index = 1usize << (usize::BITS - 3);
+        let entry: BitstringStatusListEntry = serde_json::from_value(serde_json::json!({
+            "type": "BitstringStatusListEntry",
+            "statusPurpose": "message",
+            "statusListIndex": index.to_string(),
+            "statusSize": 8,
+            "statusListCredential": "https://example.com/credentials/status/8"
+        }))
+        .unwrap();
+
+        let status_list = StatusList::from_bytes(vec![0xff; 4], TimeToLive::DEFAULT);
+        assert!(matches!(status_list.get_entry(&entry), Ok(None)));
     }
 
     #[test]
