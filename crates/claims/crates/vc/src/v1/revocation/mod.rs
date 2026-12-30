@@ -104,6 +104,9 @@ pub enum DecodeListError {
     Build(#[from] base64::DecodeError),
     #[error("Decompression: {0}")]
     Decompress(#[from] std::io::Error),
+    /// The list decompresses to more than `limit` bytes.
+    #[error("decompressed revocation list exceeds the limit of {limit} bytes")]
+    TooLarge { limit: u64 },
 }
 
 #[derive(Error, Debug)]
@@ -129,6 +132,12 @@ pub enum NewEncodedListError {
 }
 
 impl EncodedList {
+    /// Default maximum decompressed list size allowed by [`Self::decode`]
+    /// and by `List::try_from(&EncodedList)`.
+    ///
+    /// 16MB.
+    pub const DEFAULT_LIMIT: u64 = 16 * 1024 * 1024;
+
     /// Construct a new empty [EncodedList] of a given bit length.
     ///
     /// Given length must be a multiple of 8.
@@ -141,19 +150,40 @@ impl EncodedList {
         let list = List(vec);
         EncodedList::try_from(&list).map_err(NewEncodedListError::Encode)
     }
+
+    /// Decodes the base64url string and decompresses the GZIP list.
+    ///
+    /// `limit` is the maximum decompressed size in bytes, [`Self::DEFAULT_LIMIT`]
+    /// when `None`. Data that decompresses to more than `limit` bytes is
+    /// rejected with [`DecodeListError::TooLarge`]. The limit bounds only the
+    /// decompressed data, of which at most `limit + 1` bytes are held in
+    /// memory; the encoded string and its base64url-decoded bytes are held in
+    /// full, so callers that accept untrusted input should bound its length.
+    pub fn decode(&self, limit: Option<u64>) -> Result<List, DecodeListError> {
+        use flate2::bufread::GzDecoder;
+        use std::io::Read;
+        let limit = limit.unwrap_or(Self::DEFAULT_LIMIT);
+        let bytes = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(&self.0)?;
+        // One byte past the limit tells a list of exactly `limit` bytes apart
+        // from a longer one.
+        let mut decoder = GzDecoder::new(bytes.as_slice()).take(limit.saturating_add(1));
+        let mut data = Vec::new();
+        decoder.read_to_end(&mut data)?;
+        if data.len() as u64 > limit {
+            return Err(DecodeListError::TooLarge { limit });
+        }
+        Ok(List(data))
+        // TODO: streaming decode the revocation list, for less memory use for large bitvecs.
+    }
 }
 
 impl TryFrom<&EncodedList> for List {
     type Error = DecodeListError;
+
+    /// Decodes the list with [`EncodedList::DEFAULT_LIMIT`]; see
+    /// [`EncodedList::decode`].
     fn try_from(encoded_list: &EncodedList) -> Result<Self, Self::Error> {
-        let string = &encoded_list.0;
-        let bytes = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(string)?;
-        let mut data = Vec::new();
-        use flate2::bufread::GzDecoder;
-        use std::io::Read;
-        GzDecoder::new(bytes.as_slice()).read_to_end(&mut data)?;
-        Ok(Self(data))
-        // TODO: streaming decode the revocation list, for less memory use for large bitvecs.
+        encoded_list.decode(None)
     }
 }
 

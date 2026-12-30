@@ -372,6 +372,14 @@ impl BitString {
     /// Decompress a bit-string using DEFLATE ([RFC1951]) with the ZLIB
     /// ([RFC1950]) data format.
     ///
+    /// `limit` is the maximum decompressed size in bytes, [`Self::DEFAULT_LIMIT`]
+    /// when `None`. Data that decompresses to more than `limit` bytes is
+    /// rejected with an [`io::ErrorKind::InvalidData`] error naming the limit.
+    /// The limit bounds only the decompressed data, of which at most
+    /// `limit + 1` bytes are held in memory; `bytes` is borrowed from the
+    /// caller, who should bound its length when it comes from an untrusted
+    /// source.
+    ///
     /// [RFC1951]: <https://www.ietf.org/archive/id/draft-ietf-oauth-status-list-02.html#RFC1951>
     /// [RFC1950]: <https://www.ietf.org/archive/id/draft-ietf-oauth-status-list-02.html#RFC1950>
     pub fn from_compressed_bytes(
@@ -380,9 +388,17 @@ impl BitString {
         limit: Option<u64>,
     ) -> Result<Self, io::Error> {
         let limit = limit.unwrap_or(Self::DEFAULT_LIMIT);
-        let mut decoder = ZlibDecoder::new(bytes).take(limit);
+        // One byte past the limit tells a list of exactly `limit` bytes apart
+        // from a longer one.
+        let mut decoder = ZlibDecoder::new(bytes).take(limit.saturating_add(1));
         let mut buffer = Vec::new();
         decoder.read_to_end(&mut buffer)?;
+        if buffer.len() as u64 > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("decompressed status list exceeds the limit of {limit} bytes"),
+            ));
+        }
         Ok(Self::from_parts(status_size, buffer))
     }
 
