@@ -21,8 +21,6 @@ const CONTROLLER: &str = "https://vc.example/issuers/5678";
 const ASSERTION_KEY: &str = "https://vc.example/issuers/5678#k1";
 const AUTHENTICATION_KEY: &str = "https://vc.example/issuers/5678#k2";
 
-const OTHER_CONTROLLER: &str = "https://vc.example/issuers/other";
-
 const PUBLIC_KEY: &str = "zDnaenR9sHDyvnjoshtNXxNeSJZynEVC6m89YtBjwoDzC6vEj";
 const SECRET_KEY: &str = "z42twqJM7wnxWrru6qnvQRbr59ndDZxEtmFg17KH4fN7of1Q";
 
@@ -70,8 +68,9 @@ fn multikey(id: &str, controller: &str, public_key: &str) -> String {
     )
 }
 
-async fn sign_assertion(
+async fn sign(
     verification_method: &str,
+    proof_purpose: &str,
     resolver: &TestResolver,
     public_key: &str,
     secret_key: &str,
@@ -82,7 +81,7 @@ async fn sign_assertion(
             "cryptosuite": "ecdsa-rdfc-2019",
             "created": "2023-02-24T23:36:38Z",
             "verificationMethod": {verification_method},
-            "proofPurpose": "assertionMethod"
+            "proofPurpose": "{proof_purpose}"
         }}"#
     ));
     let key_pair: MultikeyPair = parse(&format!(
@@ -106,10 +105,12 @@ async fn sign_assertion(
 
 async fn verify_reference(
     method_id: &str,
+    proof_purpose: &str,
     resolver: TestResolver,
 ) -> Result<Verification, ProofValidationError> {
-    sign_assertion(
+    sign(
         &format!(r#""{method_id}""#),
+        proof_purpose,
         &resolver,
         PUBLIC_KEY,
         SECRET_KEY,
@@ -124,8 +125,9 @@ async fn verify_embedded_attacker_key(
 ) -> Result<Verification, ProofValidationError> {
     let method = multikey(ASSERTION_KEY, CONTROLLER, ATTACKER_PUBLIC_KEY);
     let attacker_resolver = TestResolver::new([(parse(&method), ProofPurpose::Assertion)]);
-    let vc = sign_assertion(
+    let vc = sign(
         &method,
+        "assertionMethod",
         &attacker_resolver,
         ATTACKER_PUBLIC_KEY,
         ATTACKER_SECRET_KEY,
@@ -143,31 +145,49 @@ async fn verify_embedded_attacker_key(
 
 #[async_std::test]
 async fn accepts_key_authorized_by_controller_for_proof_purpose() {
-    let result = verify_reference(ASSERTION_KEY, resolver()).await;
-    assert!(matches!(result, Ok(Ok(()))), "{result:?}");
+    for (key, proof_purpose) in [
+        (ASSERTION_KEY, "assertionMethod"),
+        (AUTHENTICATION_KEY, "authentication"),
+    ] {
+        let result = verify_reference(key, proof_purpose, resolver()).await;
+        assert!(matches!(result, Ok(Ok(()))), "{proof_purpose}: {result:?}");
+    }
 }
 
 #[async_std::test]
 async fn rejects_key_not_authorized_by_controller_for_proof_purpose() {
-    let result = verify_reference(AUTHENTICATION_KEY, resolver()).await;
-    assert!(
-        matches!(result, Err(ProofValidationError::InvalidKeyUse)),
-        "{result:?}"
-    );
+    for (key, proof_purpose) in [
+        (AUTHENTICATION_KEY, "assertionMethod"),
+        (ASSERTION_KEY, "authentication"),
+    ] {
+        let result = verify_reference(key, proof_purpose, resolver()).await;
+        assert!(
+            matches!(result, Err(ProofValidationError::InvalidKeyUse)),
+            "{proof_purpose}: {result:?}"
+        );
+    }
 }
 
 #[async_std::test]
 async fn rejects_method_id_outside_its_controller_document() {
-    let method: AnyMethod = parse(&multikey(ASSERTION_KEY, OTHER_CONTROLLER, PUBLIC_KEY));
-    let resolver = TestResolver::new([(method, ProofPurpose::Assertion)]);
-    let result = verify_reference(ASSERTION_KEY, resolver).await;
-    assert!(
-        matches!(
-            result,
-            Err(ProofValidationError::InvalidVerificationMethod(_))
-        ),
-        "{result:?}"
-    );
+    for controller in [
+        "https://vc.example/issuers/other",
+        "https://vc.example/issuers/567",
+        "https://vc.example/issuers/56789",
+        "https://vc.example/ISSUERS/5678",
+        ASSERTION_KEY,
+    ] {
+        let method: AnyMethod = parse(&multikey(ASSERTION_KEY, controller, PUBLIC_KEY));
+        let resolver = TestResolver::new([(method, ProofPurpose::Assertion)]);
+        let result = verify_reference(ASSERTION_KEY, "assertionMethod", resolver).await;
+        assert!(
+            matches!(
+                result,
+                Err(ProofValidationError::InvalidVerificationMethod(_))
+            ),
+            "{controller}: {result:?}"
+        );
+    }
 }
 
 #[async_std::test]
