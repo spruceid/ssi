@@ -328,13 +328,18 @@ async fn accepts_iat_with_fractional_seconds() {
 }
 
 #[async_std::test]
-async fn rejects_out_of_range_iat_without_panic() {
+async fn rejects_out_of_range_dates() {
     let p = Presentation::new().await;
-    for iat in [1e18, -1e18] {
-        let mut payload = p.payload();
-        payload.iat = IssuedAt(f64::try_into(iat).unwrap());
-        let result = p.verify_payload(payload).await;
-        assert!(matches!(result, Err(Invalid::Claims(_))), "{result:?}");
+    for claim in ["iat", "nbf", "exp"] {
+        for value in [1e18, -1e18] {
+            let mut payload = raw_payload(&p.sd_jwt);
+            payload[claim] = json!(value);
+            let outcome = raw_outcome(&p, &raw_header(), &payload, &p.holder).await;
+            assert!(
+                outcome.contains("out of range"),
+                "{claim} {value}: {outcome}"
+            );
+        }
     }
 }
 
