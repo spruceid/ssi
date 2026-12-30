@@ -500,26 +500,30 @@ pub fn sign_bytes(algorithm: Algorithm, data: &[u8], key: &JWK) -> Result<Vec<u8
         JWKParams::RSA(rsa_params) => {
             rsa_params.validate_key_size()?;
             let private_key = rsa::RsaPrivateKey::try_from(rsa_params)?;
-            let padding;
-            let hashed;
-            match algorithm {
-                Algorithm::RS256 => {
-                    let hash = rsa::hash::Hash::SHA2_256;
-                    padding = rsa::padding::PaddingScheme::new_pkcs1v15_sign(Some(hash));
-                    hashed = ssi_crypto::hashes::sha256::sha256(data);
-                }
-                Algorithm::PS256 => {
-                    let hash = rsa::hash::Hash::SHA2_256;
-                    let rng = rand::rngs::OsRng {};
-                    padding =
-                        rsa::PaddingScheme::new_pss_with_salt::<sha2::Sha256, _>(rng, hash.size());
-                    hashed = ssi_crypto::hashes::sha256::sha256(data);
-                }
+            let hashed = ssi_crypto::hashes::sha256::sha256(data);
+            // Both arms blind the private-key operation with `rng`: the input is multiplied by
+            // a random factor before exponentiation and the factor is removed afterwards, so
+            // the exponentiation never runs on the input itself. How each padding gets there
+            // is noted on its arm.
+            let mut rng = rand::rngs::OsRng;
+            let signed = match algorithm {
+                // `Pkcs1v15Sign` blinds whenever `sign_with_rng` hands it an RNG.
+                Algorithm::RS256 => private_key.sign_with_rng(
+                    &mut rng,
+                    rsa::Pkcs1v15Sign::new::<sha2::Sha256>(),
+                    &hashed,
+                ),
+                // `Pss` blinds only when built with `new_blinded`; with `Pss::new`, `rng` only
+                // draws the salt. The output is a regular RSASSA-PSS signature with a salt as
+                // long as the digest, 32 bytes, as RFC 7518, section 3.5 requires.
+                Algorithm::PS256 => private_key.sign_with_rng(
+                    &mut rng,
+                    rsa::Pss::new_blinded::<sha2::Sha256>(),
+                    &hashed,
+                ),
                 _ => return Err(Error::AlgorithmNotImplemented(algorithm.to_string())),
-            }
-            private_key
-                .sign(padding, &hashed)
-                .map_err(ssi_jwk::Error::from)?
+            };
+            signed.map_err(ssi_jwk::Error::from)?
         }
         #[cfg(any(feature = "ring", feature = "ed25519"))]
         JWKParams::OKP(okp) => {
@@ -703,26 +707,21 @@ pub fn verify_bytes_warnable(
         #[cfg(all(feature = "rsa", not(feature = "ring")))]
         JWKParams::RSA(rsa_params) => {
             rsa_params.validate_key_size()?;
-            use rsa::PublicKey;
+            use rsa::signature::Verifier;
             let public_key = rsa::RsaPublicKey::try_from(rsa_params)?;
-            let padding;
-            let hashed;
-            match algorithm {
-                Algorithm::RS256 => {
-                    let hash = rsa::hash::Hash::SHA2_256;
-                    padding = rsa::padding::PaddingScheme::new_pkcs1v15_sign(Some(hash));
-                    hashed = ssi_crypto::hashes::sha256::sha256(data);
-                }
-                Algorithm::PS256 => {
-                    let rng = rand::rngs::OsRng {};
-                    padding = rsa::PaddingScheme::new_pss::<sha2::Sha256, _>(rng);
-                    hashed = ssi_crypto::hashes::sha256::sha256(data);
-                }
+            // The typed verifying keys refuse a signature that is not smaller than the modulus,
+            // as `ring` does. `pss::VerifyingKey::new` accepts only a salt as long as the digest,
+            // 32 bytes, as RFC 7518, section 3.5 requires.
+            let verified = match algorithm {
+                Algorithm::RS256 => rsa::pkcs1v15::Signature::try_from(signature).and_then(|sig| {
+                    rsa::pkcs1v15::VerifyingKey::<sha2::Sha256>::new(public_key).verify(data, &sig)
+                }),
+                Algorithm::PS256 => rsa::pss::Signature::try_from(signature).and_then(|sig| {
+                    rsa::pss::VerifyingKey::<sha2::Sha256>::new(public_key).verify(data, &sig)
+                }),
                 _ => return Err(Error::AlgorithmNotImplemented(algorithm.to_string())),
-            }
-            public_key
-                .verify(padding, &hashed, signature)
-                .map_err(ssi_jwk::Error::from)?;
+            };
+            verified.map_err(|_| ssi_jwk::Error::from(rsa::errors::Error::Verification))?;
         }
         // TODO: SymmetricParams
         #[cfg(any(feature = "ring", feature = "ed25519"))]
@@ -1219,6 +1218,92 @@ mod tests {
         assert_eq!(jws, "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ.cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw");
 
         decode_verify(&jws, &key).unwrap();
+    }
+
+    /// Message for the RSA known-answer tests. `RSA_KAT_RS256` and `RSA_KAT_PS256` are signatures
+    /// over it with `tests/rsa2048-2020-08-25.json`, made with OpenSSL (`openssl dgst -sha256
+    /// -sign`, plus `-sigopt rsa_padding_mode:pss -sigopt rsa_pss_saltlen:32` for PS256).
+    #[cfg(feature = "rsa")]
+    const RSA_KAT_MESSAGE: &[u8] = b"ssi rsa known-answer test";
+    #[cfg(feature = "rsa")]
+    const RSA_KAT_RS256: &str = "Lv-OFAAafjwEJNqgRVY-Ohhmvwxm29Kf7wJ3ysw1aDcKBOnxera6TimMxMb1EjvTevAZ4UDhG-G23BoupBxUMlQTQLUAjDTXm1KKJJj2e2tWDOTOZTlsaGOBGcBRlQo1JE9n1nL0yIwwnj6qAg5hZhX279JA1FlXi52r6WbmtEKEqETTPUUsTRG2ic-4hGMUHyC_9PB54E4zumkHMeKi_IyiPyaN-6XkcTEPmtiEZU6CpQBGg2PA3nQjKFEa0fBMzctMm2WJROat9RUq2aFAjFRbmKzliKL8ErTILLpzLyG9EXo23ssKNtqD6p8Vo_dez-xecz4vJXMGwNTvWN1UmA";
+    #[cfg(feature = "rsa")]
+    const RSA_KAT_PS256: &str = "cu6j4tjWa2d_J5XG5OeHwH8p9J50KXJaXvS5B1dcg2QYhXZJbjsHE4gCbwf1XnoveqsXwlmuZFRSmWich8YGcwWlb4azjEivacqfXYqNKCmxpO1Ubz0n8HQ1JLRYqMg_R2i5uewW-9tdFlfYLWHZjMRCRs02xIRk4axoK4-nqJfQQd4z9bP9B5JEiiDbgQFqOkOU8prJ0mt80Wdp1Fc-_5VURwjIPR23Km3H9jle3uZwGO6J9ASVNDWD_b96257-sDw21mFxBYTYGWn4q6aNGeQqktUXvf1HDfvECbCKHNzQ9xD8np4KfNfnUmBUDKV4Geh0bM5EPag_W4H32jQkJw";
+
+    #[cfg(feature = "rsa")]
+    fn rsa_kat_key() -> JWK {
+        serde_json::from_str(include_str!("../../../../../tests/rsa2048-2020-08-25.json")).unwrap()
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_rs256_known_answer() {
+        let key = rsa_kat_key();
+        let sig = sign_bytes(Algorithm::RS256, RSA_KAT_MESSAGE, &key).unwrap();
+        assert_eq!(
+            base64::prelude::BASE64_URL_SAFE_NO_PAD.encode(&sig),
+            RSA_KAT_RS256
+        );
+        verify_bytes(Algorithm::RS256, RSA_KAT_MESSAGE, &key.to_public(), &sig).unwrap();
+        verify_bytes(Algorithm::RS256, b"another message", &key.to_public(), &sig).unwrap_err();
+    }
+
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_ps256_sign_verify() {
+        let key = rsa_kat_key();
+        let public = key.to_public();
+        let fixed = base64::prelude::BASE64_URL_SAFE_NO_PAD
+            .decode(RSA_KAT_PS256)
+            .unwrap();
+        verify_bytes(Algorithm::PS256, RSA_KAT_MESSAGE, &public, &fixed).unwrap();
+        verify_bytes(Algorithm::PS256, b"another message", &public, &fixed).unwrap_err();
+
+        let sig = sign_bytes(Algorithm::PS256, RSA_KAT_MESSAGE, &key).unwrap();
+        assert_eq!(sig.len(), 256);
+        verify_bytes(Algorithm::PS256, RSA_KAT_MESSAGE, &public, &sig).unwrap();
+        let mut flipped = sig.clone();
+        flipped[10] ^= 1;
+        verify_bytes(Algorithm::PS256, RSA_KAT_MESSAGE, &public, &flipped).unwrap_err();
+    }
+
+    /// PSS signatures over `RSA_KAT_MESSAGE` with `tests/rsa2048-2020-08-25.json` and a 0-byte
+    /// and a 64-byte salt, made with OpenSSL (`-sigopt rsa_pss_saltlen:0` and `:64`).
+    #[cfg(feature = "rsa")]
+    const RSA_PSS_SALT_0: &str = "Aud8OpfYAE6LP3Cj8nX3BVCtRHF-LYJlvv-h2hxQN1IGbRlOnZlwg8NHqon8dCsHhhnOm7QT3IWTd09mxEceDNAwER9u8UTILHIZqYsrVJD9DGAPRPS5GXEoGlMUVEXs_p0a_hTms15peTgGGi_Bgnf0qqABwDdVYbAK9869avhJFfR5-AFuOP8lvv6gC7bGNDjoqjIZqVm0IE6WGXrWw-KASIWO1wXQQh8iK1n5Nhb8ip314LHqyeQefDuJATIg0iYLtT25xYgiNqwLZN32eASrjIs_3hQjxVi_dCo1sZVRjWnh4Hq1gSoSqf-frVIFR7qnOQ84dcHpwO6OU-bFSA";
+    #[cfg(feature = "rsa")]
+    const RSA_PSS_SALT_64: &str = "RLuh5hfBh9sMT3S1UDl6M7m51EAj3EGAKEm4qswwcRZ6Ym8uIgQod_hI-qVMK5mAlHscmQ5YjCmtc7VSut9s5ZSwSbKCcPSmlEjPsuCPTGTw7CIS6-bJVQDzQK1XovV6p82_l_-DVS0GbI_1gwxoGfSF6A9Iv6_gIZIT38Av8UUkw4g8p7yzTz1ukm_owNFo7k8z4oX53OmdvMijMKt1A6mpWoRe2LXcdrhdWYdMc19tEcMcVlSRuY4bAy2DRlpr1mzXImU_De-WXpl5v2C4mcdpo7MWinTid-iGkGNZQEXtB9T1EEhOm3apu1y66UrYUOLJ7AqVkkVnZPyXojmi8w";
+
+    /// PS256 (RFC 7518, section 3.5) fixes the salt at 32 bytes, the SHA-256 output size.
+    #[test]
+    #[cfg(feature = "rsa")]
+    fn rsa_ps256_refuses_other_salt_lengths() {
+        let public = rsa_kat_key().to_public();
+        for sig in [RSA_PSS_SALT_0, RSA_PSS_SALT_64] {
+            let sig = base64::prelude::BASE64_URL_SAFE_NO_PAD.decode(sig).unwrap();
+            verify_bytes(Algorithm::PS256, RSA_KAT_MESSAGE, &public, &sig).unwrap_err();
+        }
+    }
+
+    /// Keys above 4096 bits, up to the 8192-bit limit, sign and verify. Not with `ring`, which
+    /// signs with keys of up to 4096 bits only.
+    #[test]
+    #[cfg(all(feature = "rsa", not(feature = "ring")))]
+    fn rsa_large_keys_sign_verify() {
+        let keys = [
+            include_str!("../../../../../tests/rsa6144-2026-12-21.json"),
+            include_str!("../../../../../tests/rsa8192-2026-12-21.json"),
+        ];
+        for key in keys {
+            let key: JWK = serde_json::from_str(key).unwrap();
+            let public = key.to_public();
+            for algorithm in [Algorithm::RS256, Algorithm::PS256] {
+                let mut sig = sign_bytes(algorithm, RSA_KAT_MESSAGE, &key).unwrap();
+                verify_bytes(algorithm, RSA_KAT_MESSAGE, &public, &sig).unwrap();
+                sig[10] ^= 1;
+                verify_bytes(algorithm, RSA_KAT_MESSAGE, &public, &sig).unwrap_err();
+            }
+        }
     }
 
     #[test]
