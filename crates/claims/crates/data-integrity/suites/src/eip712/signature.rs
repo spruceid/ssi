@@ -1,7 +1,7 @@
 use iref::UriBuf;
 use linked_data::{LinkedData, LinkedDataGraph};
 use rdf_types::{Interpretation, Vocabulary};
-use ssi_claims_core::{ProofValidationError, SignatureError};
+use ssi_claims_core::{MessageSignatureError, ProofValidationError, SignatureError};
 use ssi_crypto::algorithm::AnyESKeccakK;
 use ssi_verification_methods::MessageSigner;
 
@@ -17,6 +17,13 @@ pub struct Eip712Signature {
 }
 
 impl Eip712Signature {
+    /// Encodes a 65-byte signature whose last byte is the recovery ID.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `signature_bytes` is shorter than 65 bytes or, with overflow
+    /// checks enabled, if its recovery ID is greater than 228. [`Self::sign`]
+    /// checks both and returns an error instead.
     pub fn from_bytes(mut signature_bytes: Vec<u8>) -> Self {
         signature_bytes[64] += 27;
         Self {
@@ -24,15 +31,22 @@ impl Eip712Signature {
         }
     }
 
+    /// Decodes a `0x`-prefixed hexadecimal signature of exactly 65 bytes whose
+    /// recovery ID (last byte) is at least 27.
     pub fn decode(&self) -> Result<Vec<u8>, ProofValidationError> {
-        if self.proof_value.len() >= 4 && &self.proof_value[0..2] == "0x" {
-            let mut bytes = hex::decode(&self.proof_value[2..])
-                .map_err(|_| ProofValidationError::InvalidSignature)?;
-            bytes[64] -= 27;
-            Ok(bytes)
-        } else {
-            Err(ProofValidationError::InvalidSignature)
+        let hex = self
+            .proof_value
+            .strip_prefix("0x")
+            .ok_or(ProofValidationError::InvalidSignature)?;
+        let mut bytes = hex::decode(hex).map_err(|_| ProofValidationError::InvalidSignature)?;
+        if bytes.len() != 65 {
+            return Err(ProofValidationError::InvalidSignature);
         }
+
+        bytes[64] = bytes[64]
+            .checked_sub(27)
+            .ok_or(ProofValidationError::InvalidSignature)?;
+        Ok(bytes)
     }
 
     pub async fn sign<S: MessageSigner<AnyESKeccakK>>(
@@ -41,6 +55,10 @@ impl Eip712Signature {
         algorithm: AnyESKeccakK,
     ) -> Result<Self, SignatureError> {
         let signature = signer.sign(algorithm, bytes).await?;
+        if signature.len() != 65 || signature[64] > u8::MAX - 27 {
+            return Err(MessageSignatureError::InvalidResponse.into());
+        }
+
         Ok(Eip712Signature::from_bytes(signature))
     }
 }
@@ -117,5 +135,89 @@ impl<V: Vocabulary, I: Interpretation> LinkedData<I, V> for TypesOrURI {
     {
         visitor.default_graph(self)?;
         visitor.end()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Eip712Signature;
+    use ssi_claims_core::MessageSignatureError;
+    use ssi_crypto::algorithm::AnyESKeccakK;
+    use ssi_verification_methods::MessageSigner;
+
+    /// Signer that returns a fixed byte string, standing in for a remote or
+    /// wallet signer.
+    struct FixedSigner(Vec<u8>);
+
+    impl MessageSigner<AnyESKeccakK> for FixedSigner {
+        async fn sign(
+            self,
+            _algorithm: AnyESKeccakK,
+            _message: &[u8],
+        ) -> Result<Vec<u8>, MessageSignatureError> {
+            Ok(self.0)
+        }
+    }
+
+    fn signature(proof_value: &str) -> Eip712Signature {
+        Eip712Signature {
+            proof_value: proof_value.to_owned(),
+        }
+    }
+
+    fn hex_signature(rec_id: u8) -> String {
+        format!("0x{}{}", "00".repeat(64), hex::encode([rec_id]))
+    }
+
+    #[test]
+    fn decodes_signature() {
+        let bytes = signature(&hex_signature(28)).decode().unwrap();
+        assert_eq!(bytes.len(), 65);
+        assert_eq!(bytes[64], 1);
+    }
+
+    #[test]
+    fn rejects_non_ascii_proof_value() {
+        assert!(signature("aé00").decode().is_err());
+        assert!(signature("0é00").decode().is_err());
+    }
+
+    #[test]
+    fn rejects_short_proof_value() {
+        assert!(signature("0x0000").decode().is_err());
+        assert!(signature("0x").decode().is_err());
+    }
+
+    #[test]
+    fn rejects_long_proof_value() {
+        let proof_value = format!("{}00", hex_signature(27));
+        assert!(signature(&proof_value).decode().is_err());
+    }
+
+    #[test]
+    fn rejects_recovery_id_below_27() {
+        assert!(signature(&hex_signature(0)).decode().is_err());
+        assert!(signature(&hex_signature(26)).decode().is_err());
+    }
+
+    #[async_std::test]
+    async fn sign_rejects_malformed_signer_output() {
+        let sign = |signature: Vec<u8>| {
+            Eip712Signature::sign(b"message", FixedSigner(signature), AnyESKeccakK::ESKeccakKR)
+        };
+        assert!(sign(vec![0u8; 64]).await.is_err());
+        assert!(sign(vec![0u8; 66]).await.is_err());
+        let mut signature = vec![0u8; 65];
+        signature[64] = 255;
+        assert!(sign(signature).await.is_err());
+        assert!(sign(vec![0u8; 65]).await.is_ok());
+    }
+
+    #[test]
+    fn round_trips_signature() {
+        let mut bytes = vec![0u8; 65];
+        bytes[64] = 1;
+        let encoded = Eip712Signature::from_bytes(bytes.clone());
+        assert_eq!(encoded.decode().unwrap(), bytes);
     }
 }

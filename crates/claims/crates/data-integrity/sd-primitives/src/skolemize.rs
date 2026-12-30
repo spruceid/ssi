@@ -92,9 +92,12 @@ pub fn deskolemize_id(urn_scheme: &str, id: &mut Id) {
         if iri.scheme().as_str() == "urn" {
             let path = iri.path();
             if let Some((prefix, suffix)) = path.split_once(':') {
+                // An IRI whose suffix is not a valid blank node label was not
+                // produced by skolemization: it is a genuine IRI, left as is.
                 if prefix == urn_scheme {
-                    let blank_id = BlankIdBuf::from_suffix(suffix).unwrap();
-                    *id = Id::Blank(blank_id)
+                    if let Ok(blank_id) = BlankIdBuf::from_suffix(suffix) {
+                        *id = Id::Blank(blank_id)
+                    }
                 }
             }
         }
@@ -208,5 +211,41 @@ impl Skolemize {
 
         result.identify_all(self);
         result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use iref::IriBuf;
+    use rdf_types::{BlankIdBuf, Id};
+
+    use super::deskolemize_id;
+
+    fn iri_id(iri: &str) -> Id {
+        Id::Iri(IriBuf::new(iri.to_owned()).unwrap())
+    }
+
+    #[test]
+    fn deskolemizes_skolem_iri() {
+        let mut id = iri_id("urn:bnid:b0");
+        deskolemize_id("bnid", &mut id);
+        let expected: Id = Id::Blank(BlankIdBuf::from_suffix("b0").unwrap());
+        assert_eq!(id, expected);
+    }
+
+    #[test]
+    fn keeps_iri_whose_suffix_is_not_a_blank_node_label() {
+        for iri in ["urn:bnid:a!b", "urn:bnid:"] {
+            let mut id = iri_id(iri);
+            deskolemize_id("bnid", &mut id);
+            assert_eq!(id, iri_id(iri));
+        }
+    }
+
+    #[test]
+    fn keeps_iri_of_another_urn_scheme() {
+        let mut id = iri_id("urn:other:b0");
+        deskolemize_id("bnid", &mut id);
+        assert_eq!(id, iri_id("urn:other:b0"));
     }
 }

@@ -217,7 +217,11 @@ where
     let combined_indexes: Vec<_> = combined_match.keys().copied().collect();
     let mut mandatory_indexes = Vec::with_capacity(mandatory_match.len());
     for i in mandatory_match.keys() {
-        let offset = combined_indexes.binary_search(i).unwrap();
+        // Mandatory pointers are part of the combined pointers, so every
+        // mandatory quad is expected among the combined quads.
+        let offset = combined_indexes
+            .binary_search(i)
+            .map_err(|_| DeriveError::DanglingJsonPointer)?;
         mandatory_indexes.push(offset);
     }
 
@@ -274,12 +278,16 @@ where
     );
     let canonical_id_map = normalizer.into_substitution();
 
+    // A selected node that lost its identifier gets a fresh blank node label
+    // that does not appear in the base document's label map: such a selection
+    // cannot be disclosed.
     let mut verifier_label_map = HashMap::new();
     for (input_label, canonical_label) in canonical_id_map {
-        verifier_label_map.insert(
-            canonical_label,
-            canonical.label_map.get(&input_label).unwrap().clone(),
-        );
+        let label = canonical
+            .label_map
+            .get(&input_label)
+            .ok_or(DeriveError::DanglingJsonPointer)?;
+        verifier_label_map.insert(canonical_label, label.clone());
     }
 
     Ok(DisclosureData {
@@ -385,5 +393,70 @@ mod tests {
         .unwrap();
 
         assert_eq!(signature.proof_value.as_str(), "u2V0DhVkCEIW3LXS1Wq525PjphjhzUvbT4T8ZOH9ZNanzTFmqOvd4hVAe8dumdXa9JObasbHFs4kWcREsJpgsRB1PNS4byPVFESf72irSQNml1pM_RV23Qcw-edMoG8W2ERGLNjRh8ral7N1CP2t2cRaAgkZl9Q7sH1y68hnukOZs6sV1FG0aiTX3cL5tKaN2sA5OOaT6d1Xs9OtCqjur_W5IuyPpEIHwjQ0lm0ApaD0BwlN4vjxhIToJd1C4zio8CRUGGlR0BbPOWH0dgpkmn60pEDUJs-UwZ_e2B46dxmpREhkq7eNmLm2sWHbZRf0Fhj-ySbD8oC4Qq1FzZQ72ZeksPqcuq6lPyoYM1sY5U45RVvjLw7TSIvehH4N7uedrpU1YwbSsg07zOKPbS_ZFtGIhU8iX9HclX0Dk_MeRk0iuW_kDKp98CHbkemZmyp8XhnOsekG4ZEgNjoTGZVzS8OGGbe3EZ1kKK6dsKMtB89VYLgdztzeRS4NT_qTfkYoCKqWqkvSQ8LPC7fSk1VOLjQeqJTDxGIY-ZU7qqsacLAIFCcJClME72nIcc7hhC7zn5wMNFxDdUUhzGlAmx0HR2p4Gk9MrkNCbtYqOSilaMvsn9lSgPDHFbmw6-xqj8vokD1CV8x_ouV-BebxECM-WcT867GoGQJpvFIapnZkjvv2ydNPgT2-qm_MWzposT14bxtsDFZMyO6YAAgEEAgMDBwQGBQCOAAECBQYICQoODxAREhOGAwQFCAkKRBEzd6o");
+    }
+
+    #[async_std::test]
+    async fn rejects_selection_of_node_without_identifier() {
+        use ssi_data_integrity_core::{CryptographicSuite, ProofOptions};
+        use ssi_verification_methods::{ReferenceOrOwned, SingleSecretSigner};
+        use std::collections::HashMap;
+
+        use super::DeriveError;
+
+        // The context does not alias `id`, so nodes are identified with `@id`.
+        let document: JsonCredential = serde_json::from_value(serde_json::json!({
+            "@context": {
+                "@vocab": "https://example.org/#",
+                "proof": {
+                    "@id": "https://w3id.org/security#proof",
+                    "@type": "@id",
+                    "@container": "@graph"
+                }
+            },
+            "type": ["Document"],
+            "a": { "b": "x" }
+        }))
+        .unwrap();
+
+        let verification_method = Multikey::from_public_key(
+            VERIFICATION_METHOD_IRI.to_owned(),
+            uri!("did:method:controller").to_owned(),
+            &*PUBLIC_KEY,
+        );
+        let resolver: HashMap<_, _> = [(
+            VERIFICATION_METHOD_IRI.to_owned(),
+            verification_method.clone(),
+        )]
+        .into_iter()
+        .collect();
+        let signer = SingleSecretSigner::new(SECRET_KEY.clone());
+
+        // The document's own context does not define the proof's terms.
+        let mut proof_options = ProofOptions::from_method(ReferenceOrOwned::Reference(
+            VERIFICATION_METHOD_IRI.to_owned(),
+        ));
+        proof_options.context = Some(
+            serde_json::from_value(serde_json::json!("https://www.w3.org/ns/credentials/v2"))
+                .unwrap(),
+        );
+
+        let signed_base = Bbs2023
+            .sign(document, &resolver, &signer, proof_options)
+            .await
+            .unwrap();
+
+        let loader = ssi_json_ld::ContextLoader::default();
+        let result = create_disclosure_data(
+            &loader,
+            &signed_base.claims,
+            &verification_method,
+            &signed_base.proofs.first().unwrap().signature,
+            vec!["/a/b".parse().unwrap()],
+            None,
+            &DerivedFeatureOption::Baseline,
+        )
+        .await;
+
+        assert!(matches!(result, Err(DeriveError::DanglingJsonPointer)));
     }
 }

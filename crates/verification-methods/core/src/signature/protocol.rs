@@ -189,6 +189,14 @@ impl EthereumWallet {
         result
     }
 
+    /// Encodes a 65-byte signature whose last byte is the recovery ID.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `signature` is not 65 bytes long or, with overflow checks
+    /// enabled, if its recovery ID is greater than 228. The
+    /// [`SignatureProtocol`] implementation checks both and returns an error
+    /// instead.
     pub fn encode_signature(signature: &[u8]) -> Vec<u8> {
         assert_eq!(signature.len(), 65);
         let mut result = Vec::new();
@@ -206,13 +214,22 @@ impl EthereumWallet {
         result
     }
 
+    /// Decodes a `0x`-prefixed hexadecimal signature of exactly 65 bytes whose
+    /// recovery ID (last byte) is at least 27.
     pub fn decode_signature(encoded_signature: &[u8]) -> Result<Vec<u8>, InvalidProtocolSignature> {
         let hex = encoded_signature
             .strip_prefix(b"0x")
             .ok_or(InvalidProtocolSignature)?;
 
         let mut signature = hex::decode(hex).map_err(|_| InvalidProtocolSignature)?;
-        signature[64] -= 27; // Offset the recovery ID by -27.
+        if signature.len() != 65 {
+            return Err(InvalidProtocolSignature);
+        }
+
+        // Offset the recovery ID by -27.
+        signature[64] = signature[64]
+            .checked_sub(27)
+            .ok_or(InvalidProtocolSignature)?;
 
         Ok(signature)
     }
@@ -228,7 +245,13 @@ impl<A> SignatureProtocol<A> for EthereumWallet {
         _algorithm: A,
         signature: Vec<u8>,
     ) -> Result<Vec<u8>, MessageSignatureError> {
-        Ok(Self::encode_signature(&signature))
+        // The signer must return 65 bytes with a recovery ID that still fits
+        // in a byte once offset by 27.
+        if signature.len() == 65 && signature[64] <= u8::MAX - 27 {
+            Ok(Self::encode_signature(&signature))
+        } else {
+            Err(MessageSignatureError::InvalidResponse)
+        }
     }
 
     fn decode_signature<'s>(
@@ -264,5 +287,60 @@ mod tests {
         assert!(Base58Btc::decode_signature(long.as_bytes()).is_err());
         let long = format!("z{}", "1".repeat(ssi_crypto::MAX_BASE58_INPUT_LEN));
         assert!(Base58BtcMultibase::decode_signature(long.as_bytes()).is_err());
+    }
+
+    fn wallet_signature(rec_id: u8) -> Vec<u8> {
+        let mut encoded = b"0x".to_vec();
+        encoded.extend(hex::encode([0u8; 64]).into_bytes());
+        encoded.extend(hex::encode([rec_id]).into_bytes());
+        encoded
+    }
+
+    #[test]
+    fn ethereum_wallet_decodes_signature() {
+        let signature = EthereumWallet::decode_signature(&wallet_signature(28)).unwrap();
+        assert_eq!(signature.len(), 65);
+        assert_eq!(signature[64], 1);
+    }
+
+    #[test]
+    fn ethereum_wallet_rejects_short_signature() {
+        assert!(EthereumWallet::decode_signature(b"0x00").is_err());
+        assert!(EthereumWallet::decode_signature(b"0x").is_err());
+    }
+
+    #[test]
+    fn ethereum_wallet_rejects_long_signature() {
+        let mut encoded = wallet_signature(27);
+        encoded.extend(b"00");
+        assert!(EthereumWallet::decode_signature(&encoded).is_err());
+    }
+
+    #[test]
+    fn ethereum_wallet_rejects_recovery_id_below_27() {
+        assert!(EthereumWallet::decode_signature(&wallet_signature(0)).is_err());
+        assert!(EthereumWallet::decode_signature(&wallet_signature(26)).is_err());
+    }
+
+    #[test]
+    fn ethereum_wallet_round_trips_signature() {
+        let mut signature = vec![0u8; 65];
+        signature[64] = 1;
+        let encoded = EthereumWallet::encode_signature(&signature);
+        assert_eq!(
+            EthereumWallet::decode_signature(&encoded).unwrap(),
+            signature
+        );
+    }
+
+    #[test]
+    fn ethereum_wallet_protocol_rejects_malformed_signer_output() {
+        let encode = |signature: Vec<u8>| {
+            SignatureProtocol::<()>::encode_signature(&EthereumWallet, (), signature)
+        };
+        assert!(encode(vec![0u8; 64]).is_err());
+        let mut signature = vec![0u8; 65];
+        signature[64] = 255;
+        assert!(encode(signature).is_err());
     }
 }

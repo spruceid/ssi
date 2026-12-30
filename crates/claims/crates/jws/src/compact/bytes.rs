@@ -238,7 +238,9 @@ impl JwsSlice {
         V: ResolverProvider,
         V::Resolver: JWKResolver,
     {
-        let jws = self.decode().unwrap();
+        let jws = self
+            .decode()
+            .map_err(|e| ProofValidationError::InvalidInputData(e.to_string()))?;
         jws.verify(params).await
     }
 }
@@ -336,5 +338,24 @@ impl Deref for JwsVec {
 
     fn deref(&self) -> &Self::Target {
         self.as_compact_jws()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ssi_claims_core::ProofValidationError;
+    use ssi_jwk::JWK;
+
+    use super::JwsSlice;
+
+    #[test]
+    fn verify_rejects_jws_with_undecodable_header() {
+        let jwk: JWK = serde_json::from_str(r#"{"kty":"oct","k":"AAAA"}"#).unwrap();
+        let jws = JwsSlice::new(b"A.A.A").unwrap();
+        let result = async_std::task::block_on(jws.verify(&jwk));
+        assert!(matches!(
+            result,
+            Err(ProofValidationError::InvalidInputData(_))
+        ));
     }
 }
