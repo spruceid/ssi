@@ -1,6 +1,6 @@
 use super::JoseDecodeError;
 use serde::{de::DeserializeOwned, Serialize};
-use ssi_claims_core::{ClaimsValidity, SignatureError, ValidateClaims};
+use ssi_claims_core::{ClaimsValidity, DateTimeProvider, SignatureError, ValidateClaims};
 use ssi_json_ld::{iref::Uri, syntax::Context};
 use ssi_jws::{DecodedJws, JwsPayload, JwsSigner, JwsSlice, ValidateJwsHeader};
 use ssi_vc::{
@@ -28,11 +28,22 @@ impl<T: Serialize> JwsPayload for JoseVp<T> {
     }
 }
 
-impl<E, T> ValidateJwsHeader<E> for JoseVp<T> {
+impl<E: DateTimeProvider, T> ValidateJwsHeader<E> for JoseVp<T> {
     fn validate_jws_header(&self, _env: &E, _header: &ssi_jws::Header) -> ClaimsValidity {
         // There are no formal obligations about `typ` and `cty`.
         // It SHOULD be `vp-ld+jwt` and `vp`, but it does not MUST.
         Ok(())
+    }
+
+    /// Validates the JWT claims `iat`, `nbf` and `exp` of the signed payload,
+    /// if any.
+    fn validate_jws_signing_bytes(
+        &self,
+        env: &E,
+        header: &ssi_jws::Header,
+        signing_bytes: &[u8],
+    ) -> ClaimsValidity {
+        ssi_jwt::validate_jws_registered_claims(env, header, signing_bytes)
     }
 }
 
@@ -139,5 +150,46 @@ mod tests {
         let enveloped = JoseVp(vp).sign_into_enveloped(&key).await.unwrap();
         let jws = JwsVec::new(enveloped.id.decoded_data().unwrap().into_owned()).unwrap();
         verify(&jws, &key).await
+    }
+
+    #[async_std::test]
+    async fn jose_vp_validity_claims() {
+        use ssi_claims_core::{Invalid, InvalidClaims};
+        use ssi_jws::JwsPayload;
+
+        const NOW: i64 = 1_735_689_600;
+
+        async fn verify_with_claims(claims: serde_json::Value) -> Result<(), Invalid> {
+            let mut vp = json!({
+                "@context": ["https://www.w3.org/ns/credentials/v2"],
+                "type": "VerifiablePresentation"
+            });
+            vp.as_object_mut()
+                .unwrap()
+                .extend(claims.as_object().unwrap().clone());
+            let vp: JsonPresentation<EnvelopedVerifiableCredential> =
+                serde_json::from_value(vp).unwrap();
+
+            let key = JWK::generate_p256();
+            let jws = JoseVp(vp).sign(&key).await.unwrap();
+            let params = VerificationParameters::from_resolver(&key)
+                .with_date_time("2025-01-01T00:00:00Z".parse().unwrap());
+            JoseVp::decode_any(&jws)
+                .unwrap()
+                .verify(params)
+                .await
+                .unwrap()
+        }
+
+        assert_eq!(verify_with_claims(json!({})).await, Ok(()));
+        assert_eq!(verify_with_claims(json!({ "exp": NOW + 10 })).await, Ok(()));
+        assert!(matches!(
+            verify_with_claims(json!({ "exp": NOW - 10 })).await,
+            Err(Invalid::Claims(InvalidClaims::Expired { .. }))
+        ));
+        assert!(matches!(
+            verify_with_claims(json!({ "nbf": NOW + 10 })).await,
+            Err(Invalid::Claims(InvalidClaims::Premature { .. }))
+        ));
     }
 }

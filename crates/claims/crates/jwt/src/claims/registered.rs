@@ -439,6 +439,12 @@ impl From<JwtClaimValidationFailed> for InvalidClaims {
 }
 
 impl ExpirationTime {
+    /// Checks that `now` is before the expiration time, with no clock skew.
+    ///
+    /// To allow a verifier's clock skew, use
+    /// [`ssi_claims_core::check_valid_until`], as
+    /// [`ClaimSet::validate_registered_claims`](crate::ClaimSet::validate_registered_claims)
+    /// does.
     pub fn verify(&self, now: DateTime<Utc>) -> Result<(), JwtClaimValidationFailed> {
         let exp: DateTime<Utc> = self.0.into();
         if exp > now {
@@ -453,6 +459,12 @@ impl ExpirationTime {
 }
 
 impl NotBefore {
+    /// Checks that `now` is not before this date, with no clock skew.
+    ///
+    /// To allow a verifier's clock skew, use
+    /// [`ssi_claims_core::check_valid_from`], as
+    /// [`ClaimSet::validate_registered_claims`](crate::ClaimSet::validate_registered_claims)
+    /// does.
     pub fn verify(&self, now: DateTime<Utc>) -> Result<(), JwtClaimValidationFailed> {
         let nbf: DateTime<Utc> = self.0.into();
         if nbf <= now {
@@ -471,6 +483,12 @@ impl IssuedAt {
         Self(Utc::now().into())
     }
 
+    /// Checks that this date is not after `now`, with no clock skew.
+    ///
+    /// To allow a verifier's clock skew, use
+    /// [`ssi_claims_core::check_valid_from`], as
+    /// [`ClaimSet::validate_registered_claims`](crate::ClaimSet::validate_registered_claims)
+    /// does.
     pub fn verify(&self, now: DateTime<Utc>) -> Result<(), JwtClaimValidationFailed> {
         let iat: DateTime<Utc> = self.0.into();
         if iat <= now {

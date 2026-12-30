@@ -1,5 +1,8 @@
 use iref::Uri;
-use ssi_claims_core::{ClaimsValidity, DateTimeProvider, InvalidClaims};
+use ssi_claims_core::{
+    check_valid_from, check_valid_until, local_date_time_to_utc, ClaimsValidity, DateTimeProvider,
+    InvalidClaims,
+};
 use xsd_types::DateTimeStamp;
 
 use super::{AnyInternationalString, RelatedResource};
@@ -192,22 +195,24 @@ pub trait Credential: MaybeIdentified {
     where
         E: DateTimeProvider,
     {
-        let now = env.date_time();
-
-        if let Some(valid_from) = self.valid_from().map(Into::into) {
-            if valid_from > now {
-                // Credential is issued in the future!
-                return Err(InvalidClaims::Premature { now, valid_from });
-            }
+        if let Some(valid_from) = self.valid_from() {
+            check_valid_from(env, date_to_utc("validFrom", valid_from)?)?;
         }
 
-        if let Some(valid_until) = self.valid_until().map(Into::into) {
-            if now >= valid_until {
-                // Credential has expired.
-                return Err(InvalidClaims::Expired { now, valid_until });
-            }
+        if let Some(valid_until) = self.valid_until() {
+            check_valid_until(env, date_to_utc("validUntil", valid_until)?)?;
         }
 
         Ok(())
     }
+}
+
+/// Converts the credential date named `name` to UTC, refusing a date that the
+/// offset moves out of the range of `DateTime<Utc>`.
+fn date_to_utc(
+    name: &str,
+    date: DateTimeStamp,
+) -> Result<ssi_claims_core::chrono::DateTime<ssi_claims_core::chrono::Utc>, InvalidClaims> {
+    local_date_time_to_utc(date.date_time, date.offset)
+        .ok_or_else(|| InvalidClaims::other(format!("`{name}` date out of range")))
 }

@@ -4,14 +4,14 @@ use base64::{prelude::BASE64_URL_SAFE_NO_PAD, Engine};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use ssi_claims_core::{
-    chrono::{DateTime, Utc},
+    chrono::{self, DateTime, Utc},
     Invalid, InvalidClaims, InvalidProof, ProofValidationError, Verification,
     VerificationParameters,
 };
 use ssi_core::{json_pointer, JsonPointer};
 use ssi_jwk::{Algorithm, JWK};
 use ssi_jws::{sign_bytes, JwsPayload};
-use ssi_jwt::{AnyClaims, IssuedAt, JWTClaims};
+use ssi_jwt::{AnyClaims, ExpirationTime, IssuedAt, JWTClaims, NotBefore};
 use ssi_sd_jwt::{ConcealJwtClaims, ExpectedKeyBinding, KbJwtPayload, SdAlg, SdJwt, SdJwtBuf};
 
 const AUD: &str = "https://verifier.example.org";
@@ -87,7 +87,19 @@ impl Presentation {
         sd_jwt: &SdJwt,
         now: DateTime<Utc>,
     ) -> Result<Verification, ProofValidationError> {
-        let params = VerificationParameters::from_resolver(&self.issuer).with_date_time(now);
+        self.verify_with_skew(sd_jwt, now, chrono::Duration::zero())
+            .await
+    }
+
+    async fn verify_with_skew(
+        &self,
+        sd_jwt: &SdJwt,
+        now: DateTime<Utc>,
+        clock_skew: chrono::Duration,
+    ) -> Result<Verification, ProofValidationError> {
+        let params = VerificationParameters::from_resolver(&self.issuer)
+            .with_date_time(now)
+            .with_clock_skew(clock_skew);
         let expected = ExpectedKeyBinding {
             aud: AUD,
             nonce: NONCE,
@@ -325,6 +337,37 @@ async fn accepts_iat_with_fractional_seconds() {
     payload.iat = IssuedAt(now.into());
     let sd_jwt = p.present(payload, &p.holder).await;
     assert_eq!(p.verify_at(&sd_jwt, now).await.unwrap(), Ok(()));
+}
+
+#[async_std::test]
+async fn clock_skew_applies_to_kb_jwt_dates() {
+    let p = Presentation::new().await;
+    let now = DateTime::from_timestamp(NOW.into(), 0).unwrap();
+    let skew = chrono::Duration::seconds(60);
+
+    for (iat, nbf, exp, accepted) in [
+        (NOW + 60, None, None, true),
+        (NOW + 61, None, None, false),
+        (NOW, Some(NOW + 60), None, true),
+        (NOW, Some(NOW + 61), None, false),
+        (NOW, None, Some(NOW - 59), true),
+        (NOW, None, Some(NOW - 60), false),
+        // The skew does not extend the maximum age.
+        (NOW - MAX_AGE, None, None, true),
+        (NOW - MAX_AGE - 1, None, None, false),
+    ] {
+        let mut payload = p.payload();
+        payload.iat = IssuedAt(iat.into());
+        payload.nbf = nbf.map(|t| NotBefore(t.into()));
+        payload.exp = exp.map(|t| ExpirationTime(t.into()));
+        let sd_jwt = p.present(payload, &p.holder).await;
+        let result = p.verify_with_skew(&sd_jwt, now, skew).await.unwrap();
+        assert_eq!(
+            result.is_ok(),
+            accepted,
+            "iat {iat}, nbf {nbf:?}, exp {exp:?}: {result:?}"
+        );
+    }
 }
 
 #[async_std::test]

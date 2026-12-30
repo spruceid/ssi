@@ -8,6 +8,7 @@ use rdf_types::{
     Id, InterpretationMut, LexicalQuad, Quad, Term, Triple, Vocabulary, VocabularyMut,
 };
 use serde::Serialize;
+use ssi_core::Lexical;
 use ssi_json_ld::{
     CompactJsonLd, Expandable, ExpandedDocument, JsonLdError, JsonLdLoaderProvider,
     JsonLdNodeObject, JsonLdObject, JsonLdTypes, Loader,
@@ -37,10 +38,29 @@ impl<'a, S: CryptographicSuite> ProofConfigurationRef<'a, S> {
     where
         S: SerializeCryptographicSuite,
     {
+        let created = self.created.map(lexical_form);
+        let expires = self.expires.map(lexical_form);
         let embedded = self.embed(document);
         let expanded = embedded.expand(environment.loader()).await?;
         let mut interpretation = WithGenerator::new((), ssi_rdf::generator::Blank::new());
-        expanded.extract(&mut (), &mut interpretation)
+        let configuration = expanded.extract(&mut (), &mut interpretation)?;
+        configuration.check_date("created", DC_CREATED, created.as_deref())?;
+        configuration.check_date("expires", SEC_EXPIRATION, expires.as_deref())?;
+        Ok(configuration)
+    }
+}
+
+/// Property of the proof's `created` date.
+const DC_CREATED: &str = "http://purl.org/dc/terms/created";
+
+/// Property of the proof's `expires` date.
+const SEC_EXPIRATION: &str = "https://w3id.org/security#expiration";
+
+/// Lexical form of a proof date, as it appears in the expanded configuration.
+fn lexical_form(date: &Lexical<xsd_types::DateTimeStamp>) -> String {
+    match serde_json::to_value(date) {
+        Ok(serde_json::Value::String(s)) => s,
+        _ => date.to_string(),
     }
 }
 
@@ -66,6 +86,12 @@ pub enum ConfigurationExpansionError {
 
     #[error("invalid JSON-LD context")]
     InvalidContext,
+
+    /// The expanded proof configuration gives the proof a `created` or
+    /// `expires` date that is not the value of the proof's own field, or does
+    /// not include the field's date.
+    #[error("proof `{0}` date does not match the signed proof configuration")]
+    DateMismatch(&'static str),
 }
 
 #[derive(Serialize)]
@@ -225,6 +251,41 @@ pub struct ExpandedProofConfiguration {
 }
 
 impl ExpandedProofConfiguration {
+    /// Checks that every value of `property` in the proof configuration, on
+    /// any node, is a literal with the lexical form `expected`, and that there
+    /// is at least one, or none when `expected` is `None`.
+    ///
+    /// The proof's validity period is checked on its parsed `created` and
+    /// `expires` fields; this keeps those fields equal to the dates that the
+    /// signature covers, whatever JSON key or context produced them.
+    fn check_date(
+        &self,
+        name: &'static str,
+        property: &str,
+        expected: Option<&str>,
+    ) -> Result<(), ConfigurationExpansionError> {
+        let matches = |object: &Term| match (object, expected) {
+            (Term::Literal(literal), Some(expected)) => literal.value == expected,
+            _ => false,
+        };
+
+        let mut found = false;
+        for Triple(_, predicate, object) in self.graph.iter() {
+            if matches!(predicate, Term::Id(Id::Iri(iri)) if iri.as_str() == property) {
+                if !matches(object) {
+                    return Err(ConfigurationExpansionError::DateMismatch(name));
+                }
+                found = true;
+            }
+        }
+
+        if found == expected.is_some() {
+            Ok(())
+        } else {
+            Err(ConfigurationExpansionError::DateMismatch(name))
+        }
+    }
+
     /// Returns the quads of the proof configuration, in canonical form.
     pub fn quads(&self) -> impl '_ + Iterator<Item = LexicalQuad> {
         let quads = self.graph.iter().map(|Triple(s, p, o)| {
@@ -247,5 +308,55 @@ impl ExpandedProofConfiguration {
     /// Returns the quads of the proof configuration, in canonical form.
     pub fn nquads(&self) -> String {
         self.quads().into_nquads()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rdf_types::{BlankIdBuf, Literal, LiteralType};
+
+    use super::*;
+
+    fn iri(iri: &str) -> IriBuf {
+        IriBuf::new(iri.to_owned()).unwrap()
+    }
+
+    fn configuration(dates: &[&str]) -> ExpandedProofConfiguration {
+        let proof = || Id::Blank(BlankIdBuf::from_suffix("proof").unwrap());
+        ExpandedProofConfiguration {
+            type_iri: iri("https://w3id.org/security#DataIntegrityProof"),
+            graph: dates
+                .iter()
+                .map(|date| {
+                    Triple(
+                        Term::Id(proof()),
+                        Term::Id(Id::Iri(iri("https://w3id.org/security#expiration"))),
+                        Term::Literal(Literal::new(
+                            (*date).to_owned(),
+                            LiteralType::Any(iri("http://www.w3.org/2001/XMLSchema#dateTime")),
+                        )),
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn checked_date_must_be_in_the_configuration() {
+        const DATE: &str = "2025-02-01T00:00:00Z";
+        const OTHER: &str = "2026-02-01T00:00:00Z";
+
+        for (signed, field, accepted) in [
+            (&[DATE][..], Some(DATE), true),
+            (&[][..], None, true),
+            (&[DATE][..], None, false),
+            (&[DATE][..], Some(OTHER), false),
+            (&[DATE, OTHER][..], Some(DATE), false),
+            // The signature does not cover the field's date.
+            (&[][..], Some(DATE), false),
+        ] {
+            let result = configuration(signed).check_date("expires", SEC_EXPIRATION, field);
+            assert_eq!(result.is_ok(), accepted, "{signed:?}, {field:?}");
+        }
     }
 }

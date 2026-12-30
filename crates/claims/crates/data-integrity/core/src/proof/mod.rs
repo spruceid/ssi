@@ -8,7 +8,12 @@ use crate::{
 };
 use educe::Educe;
 use serde::{Deserialize, Serialize};
-use ssi_claims_core::{AttachProof, ProofValidationError, ProofValidity, ResourceProvider};
+use ssi_claims_core::{
+    check_valid_from, check_valid_until,
+    chrono::{DateTime, Utc},
+    local_date_time_to_utc, AttachProof, DateTimeProvider, InvalidProof, ProofValidationError,
+    ProofValidity, ResourceProvider,
+};
 use ssi_core::Lexical;
 use ssi_core::{one_or_many::OneOrManyRef, OneOrMany};
 use ssi_verification_methods::{ProofPurpose, ReferenceOrOwned};
@@ -249,16 +254,60 @@ impl<S: DebugCryptographicSuite> fmt::Debug for Proof<S> {
     }
 }
 
+impl<S: CryptographicSuite> Proof<S> {
+    /// Checks the proof's `created` and `expires` dates against the
+    /// verifier's date and time, allowing its clock skew.
+    ///
+    /// Refuses a proof created in the future with [`InvalidProof::Premature`],
+    /// and an expired proof (`expires` not later than the verifier's date and
+    /// time) with [`InvalidProof::Expired`].
+    ///
+    /// A date whose offset moves it out of the range of `DateTime<Utc>` is
+    /// refused with [`InvalidProof::Other`].
+    ///
+    /// This reads the parsed `created` and `expires` fields. Suites that sign
+    /// the expanded proof configuration refuse a proof whose configuration
+    /// gives it another `created` or `expires` value, under any key (see
+    /// [`ConfigurationExpansionError::DateMismatch`]).
+    pub fn validate_validity_period(&self, env: &impl DateTimeProvider) -> ProofValidity {
+        if let Some(created) = &self.created {
+            check_valid_from(env, proof_date_to_utc("created", created.to_value())?)?;
+        }
+
+        if let Some(expires) = &self.expires {
+            check_valid_until(env, proof_date_to_utc("expires", expires.to_value())?)?;
+        }
+
+        Ok(())
+    }
+}
+
+/// Converts the proof date named `name` to UTC, refusing a date that the
+/// offset moves out of the range of `DateTime<Utc>`.
+fn proof_date_to_utc(
+    name: &str,
+    date: xsd_types::DateTimeStamp,
+) -> Result<DateTime<Utc>, InvalidProof> {
+    local_date_time_to_utc(date.date_time, date.offset)
+        .ok_or_else(|| InvalidProof::Other(format!("proof `{name}` date out of range")))
+}
+
+/// Checks the proof's validity period (see [`Proof::validate_validity_period`])
+/// before the signature.
 impl<S: CryptographicSuite, T, V> ssi_claims_core::ValidateProof<V, T> for Proof<S>
 where
     S: CryptographicSuiteVerification<T, V>,
-    V: ResourceProvider<InputVerificationOptions<S>>,
+    V: ResourceProvider<InputVerificationOptions<S>> + DateTimeProvider,
 {
     async fn validate_proof<'a>(
         &'a self,
         verifier: &'a V,
         claims: &'a T,
     ) -> Result<ProofValidity, ProofValidationError> {
+        if let Err(e) = self.validate_validity_period(verifier) {
+            return Ok(Err(e));
+        }
+
         let transformation_options = self
             .suite()
             .configure_verification(verifier.get_resource())?;
@@ -368,7 +417,7 @@ impl<S: CryptographicSuite> FromIterator<Proof<S>> for Proofs<S> {
 impl<S: CryptographicSuite, T, V> ssi_claims_core::ValidateProof<V, T> for Proofs<S>
 where
     S: CryptographicSuiteVerification<T, V>,
-    V: ResourceProvider<InputVerificationOptions<S>>,
+    V: ResourceProvider<InputVerificationOptions<S>> + DateTimeProvider,
 {
     async fn validate_proof<'a>(
         &'a self,

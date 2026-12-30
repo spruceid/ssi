@@ -98,16 +98,26 @@ impl Expandable for BitstringStatusListEntrySetCredential {
     }
 }
 
-impl<E, P> ValidateClaims<E, P> for BitstringStatusListEntrySetCredential {
-    fn validate_claims(&self, _env: &E, _proof: &P) -> ClaimsValidity {
+impl<E: DateTimeProvider, P> ValidateClaims<E, P> for BitstringStatusListEntrySetCredential {
+    fn validate_claims(&self, env: &E, _proof: &P) -> ClaimsValidity {
         // TODO use `ssi`'s own VC DM v2.0 validation function once it's implemented.
-        Ok(())
+        crate::r#impl::check_untyped_validity_period(env, &self.other_properties)
     }
 }
 
-impl<E> ValidateJwsHeader<E> for BitstringStatusListEntrySetCredential {
+/// Checks the JWT claims `iat`, `nbf` and `exp` of a JWT-secured credential.
+impl<E: DateTimeProvider> ValidateJwsHeader<E> for BitstringStatusListEntrySetCredential {
     fn validate_jws_header(&self, _env: &E, _header: &ssi_jws::Header) -> ClaimsValidity {
         Ok(())
+    }
+
+    fn validate_jws_signing_bytes(
+        &self,
+        env: &E,
+        header: &ssi_jws::Header,
+        signing_bytes: &[u8],
+    ) -> ClaimsValidity {
+        ssi_jwt::validate_jws_registered_claims(env, header, signing_bytes)
     }
 }
 

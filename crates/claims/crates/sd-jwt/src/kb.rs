@@ -2,7 +2,8 @@ use std::{borrow::Cow, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use ssi_claims_core::{
-    chrono::{DateTime, Utc},
+    check_valid_from, check_valid_until,
+    chrono::{self, DateTime, Utc},
     ClaimsValidity, DateTimeProvider, InvalidClaims, InvalidProof, ProofValidationError,
     ValidateClaims, Verification, VerificationParameters,
 };
@@ -72,7 +73,8 @@ pub struct ExpectedKeyBinding<'a> {
 
     /// Maximum time between the `iat` claim of the KB-JWT and now.
     ///
-    /// A KB-JWT with an `iat` in the future is always rejected.
+    /// The verifier's clock skew does not extend it. A KB-JWT with an `iat`
+    /// further in the future than that clock skew is always rejected.
     pub max_age: Duration,
 }
 
@@ -82,7 +84,7 @@ impl KbJwtPayload {
         expected: &ExpectedKeyBinding,
         sd_alg: SdAlg,
         sd_jwt: &SdJwt,
-        now: DateTime<Utc>,
+        env: &impl DateTimeProvider,
     ) -> ClaimsValidity {
         if self.aud != expected.aud {
             return Err(InvalidClaims::other("KB-JWT `aud` mismatch"));
@@ -92,11 +94,11 @@ impl KbJwtPayload {
             return Err(InvalidClaims::other("KB-JWT `nonce` mismatch"));
         }
 
-        let age = NumericDate::from(now).as_seconds() - self.iat.0.as_seconds();
-        if age < 0.0 {
+        if check_valid_from(env, self.iat.0.to_date_time()).is_err() {
             return Err(InvalidClaims::other("KB-JWT `iat` is in the future"));
         }
 
+        let age = NumericDate::from(env.date_time()).as_seconds() - self.iat.0.as_seconds();
         if age > expected.max_age.as_secs_f64() {
             return Err(InvalidClaims::other("KB-JWT `iat` is too old"));
         }
@@ -116,17 +118,21 @@ impl SdJwt {
         sd_alg: SdAlg,
         expected: &ExpectedKeyBinding<'_>,
         now: DateTime<Utc>,
+        clock_skew: chrono::Duration,
     ) -> Result<Verification, ProofValidationError> {
         let Some(kb_jwt) = self.decode_kb().map_err(ProofValidationError::input_data)? else {
             return Ok(Err(InvalidProof::Missing.into()));
         };
 
+        let params = VerificationParameters::from_resolver(holder_jwk)
+            .with_date_time(now)
+            .with_clock_skew(clock_skew);
+
         let payload = &kb_jwt.signing_bytes.payload;
-        if let Err(e) = payload.check_binding(expected, sd_alg, self, now) {
+        if let Err(e) = payload.check_binding(expected, sd_alg, self, &params) {
             return Ok(Err(e.into()));
         }
 
-        let params = VerificationParameters::from_resolver(holder_jwk).with_date_time(now);
         kb_jwt.verify(params).await
     }
 }
@@ -160,16 +166,14 @@ where
     E: DateTimeProvider,
 {
     fn validate_claims(&self, params: &E, _proof: &P) -> ClaimsValidity {
-        let now = params.date_time();
-
-        self.iat.verify(now)?;
+        check_valid_from(params, self.iat.0.to_date_time())?;
 
         if let Some(nbf) = &self.nbf {
-            nbf.verify(now)?;
+            check_valid_from(params, nbf.0.to_date_time())?;
         }
 
         if let Some(exp) = &self.exp {
-            exp.verify(now)?;
+            check_valid_until(params, exp.0.to_date_time())?;
         }
 
         Ok(())

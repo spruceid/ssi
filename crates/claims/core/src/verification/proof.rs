@@ -1,3 +1,7 @@
+use chrono::{DateTime, Utc};
+
+use crate::InvalidClaims;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProofPreparationError {
     #[error("claims processing failed: {0}")]
@@ -85,6 +89,7 @@ impl ProofValidationError {
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
+#[non_exhaustive]
 pub enum InvalidProof {
     /// Proof is missing.
     #[error("missing proof")]
@@ -99,8 +104,34 @@ pub enum InvalidProof {
     #[error("algorithm mismatch")]
     AlgorithmMismatch,
 
+    /// The proof's validity period starts in the future.
+    #[error("premature proof")]
+    Premature {
+        now: DateTime<Utc>,
+        valid_from: DateTime<Utc>,
+    },
+
+    /// The proof's validity period ended in the past.
+    #[error("expired proof")]
+    Expired {
+        now: DateTime<Utc>,
+        valid_until: DateTime<Utc>,
+    },
+
     #[error("{0}")]
     Other(String),
+}
+
+impl From<InvalidClaims> for InvalidProof {
+    /// Maps validity period errors to their proof counterparts, and anything
+    /// else to [`InvalidProof::Other`].
+    fn from(value: InvalidClaims) -> Self {
+        match value {
+            InvalidClaims::Premature { now, valid_from } => Self::Premature { now, valid_from },
+            InvalidClaims::Expired { now, valid_until } => Self::Expired { now, valid_until },
+            other => Self::Other(other.to_string()),
+        }
+    }
 }
 
 impl From<std::convert::Infallible> for ProofValidationError {
