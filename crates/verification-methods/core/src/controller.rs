@@ -89,6 +89,20 @@ pub trait ControllerProvider {
     }
 }
 
+impl<T: ControllerProvider> ControllerProvider for &T {
+    type Controller<'a>
+        = T::Controller<'a>
+    where
+        Self: 'a;
+
+    async fn get_controller<'a>(
+        &'a self,
+        id: &'a Iri,
+    ) -> Result<Option<Self::Controller<'a>>, ControllerError> {
+        T::get_controller(*self, id).await
+    }
+}
+
 /// Error that can be returned by a controller provider.
 pub enum ControllerError {
     /// Controller was not found.

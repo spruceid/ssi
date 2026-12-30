@@ -6,16 +6,18 @@
 //! so `undefinedTerm` is undefined.
 #![cfg(all(feature = "w3c", feature = "secp256r1"))]
 
-use std::collections::HashMap;
+mod common;
 
-use iref::IriBuf;
+use common::TestResolver;
 use json_syntax::Parse;
 use ssi_claims_core::{SignatureEnvironment, VerificationParameters};
 use ssi_data_integrity::{
     AnyDataIntegrity, AnySelectionOptions, AnySignatureOptions, AnySuite, CryptographicSuite,
     DataIntegrityDocument, ProofConfiguration,
 };
-use ssi_verification_methods::{multikey::MultikeyPair, AnyMethod, SingleSecretSigner};
+use ssi_verification_methods::{
+    multikey::MultikeyPair, AnyMethod, ProofPurpose, SingleSecretSigner,
+};
 
 /// Key pair and verification method from the `ecdsa-rdfc-2019` P-256 spec vector.
 const VM_ID: &str =
@@ -39,7 +41,7 @@ fn parse<T: serde::de::DeserializeOwned>(src: &str) -> T {
     json_syntax::from_value(json).unwrap()
 }
 
-fn verification_methods() -> HashMap<IriBuf, AnyMethod> {
+fn verification_methods() -> TestResolver {
     let vm: AnyMethod = parse(&format!(
         r#"{{
             "type": "Multikey",
@@ -48,7 +50,7 @@ fn verification_methods() -> HashMap<IriBuf, AnyMethod> {
             "publicKeyMultibase": "{PUBLIC_KEY}"
         }}"#
     ));
-    HashMap::from([(VM_ID.parse().unwrap(), vm)])
+    TestResolver::new([(vm, ProofPurpose::Assertion)])
 }
 
 fn inject_undefined_term(document: &mut DataIntegrityDocument) {

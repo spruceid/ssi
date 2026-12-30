@@ -21,7 +21,7 @@ use ssi_vc::{
     syntax::RequiredType,
     v2::syntax::{Context, JsonCredentialTypes},
 };
-use ssi_verification_methods::{AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{AnyMethod, ControllerProvider, VerificationMethodResolver};
 
 use crate::{EncodedStatusMap, FromBytes, FromBytesOptions};
 
@@ -210,7 +210,7 @@ pub enum FromBytesError {
 impl<V> FromBytes<V> for BitstringStatusListCredential
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = FromBytesError;
 

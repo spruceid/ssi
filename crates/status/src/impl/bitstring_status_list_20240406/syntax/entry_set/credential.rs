@@ -17,7 +17,9 @@ use ssi_json_ld::{
 use ssi_jwk::JWKResolver;
 use ssi_jws::{InvalidJws, JwsSlice, ValidateJwsHeader};
 use ssi_vc::v2::{syntax::JsonCredentialTypes, Context};
-use ssi_verification_methods::{ssi_core::OneOrMany, AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{
+    ssi_core::OneOrMany, AnyMethod, ControllerProvider, VerificationMethodResolver,
+};
 
 use crate::{
     bitstring_status_list_20240406::FromBytesError, FromBytes, FromBytesOptions, StatusMapEntrySet,
@@ -114,7 +116,7 @@ impl<E> ValidateJwsHeader<E> for BitstringStatusListEntrySetCredential {
 impl<V> FromBytes<V> for BitstringStatusListEntrySetCredential
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = FromBytesError;
 

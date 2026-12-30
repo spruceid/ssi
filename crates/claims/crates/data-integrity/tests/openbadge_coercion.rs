@@ -10,14 +10,16 @@
 //! its Multikey is supplied inline so the tests run offline.
 #![cfg(all(feature = "w3c", feature = "secp256r1"))]
 
+mod common;
+
 use std::collections::HashMap;
 
-use iref::IriBuf;
+use common::TestResolver;
 use json_syntax::Parse;
 use ssi_claims_core::VerificationParameters;
 use ssi_data_integrity::{AnyDataIntegrity, AnySelectionOptions};
 use ssi_json_ld::ContextLoader;
-use ssi_verification_methods::AnyMethod;
+use ssi_verification_methods::{AnyMethod, ProofPurpose};
 
 const SD_CREDENTIAL: &str = include_str!("openbadge_sd_credential.json");
 const RDFC_CREDENTIAL: &str = include_str!("openbadge_rdfc_credential.json");
@@ -44,7 +46,7 @@ const ISSUER_VM: &str = "did:web:davis-index-precious-complimentary.trycloudflar
 
 /// Static resolver mapping the issuer's `did:web` verification method to its
 /// Multikey, so the tests run offline (no DID resolution over the network).
-fn issuer_resolver() -> HashMap<IriBuf, AnyMethod> {
+fn issuer_resolver() -> TestResolver {
     let vm: AnyMethod = parse(&format!(
         r#"{{
             "id": "{ISSUER_VM}",
@@ -53,7 +55,7 @@ fn issuer_resolver() -> HashMap<IriBuf, AnyMethod> {
             "publicKeyMultibase": "zDnaexKarbL5kCjrurZPcLYxpGHQU7mbW4EK99UUyr2DPX1G3"
         }}"#
     ));
-    HashMap::from([(ISSUER_VM.parse().unwrap(), vm)])
+    TestResolver::new([(vm, ProofPurpose::Assertion)])
 }
 
 /// Standard path: an `ecdsa-rdfc-2019` OpenBadge credential verifies.

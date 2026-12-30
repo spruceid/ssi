@@ -10,7 +10,7 @@ use iref::{IriBuf, UriBuf};
 use serde::{Deserialize, Serialize};
 use ssi_claims_core::{ProofPreparationError, ProofValidationError};
 use ssi_data_integrity::AnyDataIntegrity;
-use ssi_verification_methods::{AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{AnyMethod, ControllerProvider, VerificationMethodResolver};
 use thiserror::Error;
 
 mod v2020;
@@ -234,7 +234,7 @@ pub trait CredentialStatus {
     async fn check(
         &self,
         credential: &AnyDataIntegrity<SpecializedJsonCredential>,
-        resolver: &impl VerificationMethodResolver<Method = AnyMethod>,
+        resolver: &(impl VerificationMethodResolver<Method = AnyMethod> + ControllerProvider),
     ) -> Result<StatusCheck, StatusCheckError>;
 }
 

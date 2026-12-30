@@ -6,10 +6,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod resolver;
 mod selection;
 mod signature;
 mod verification;
 
+pub use resolver::*;
 pub use selection::*;
 pub use signature::*;
 pub use verification::*;

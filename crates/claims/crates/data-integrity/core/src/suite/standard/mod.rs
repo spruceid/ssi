@@ -4,7 +4,10 @@ use std::borrow::Cow;
 use ssi_claims_core::{
     ProofValidationError, ProofValidity, ResolverProvider, ResourceProvider, SignatureError,
 };
-use ssi_verification_methods::{Signer, VerificationMethodResolver, VerificationMethodSet};
+use ssi_verification_methods::{
+    ControllerProvider, Signer, VerificationMethod, VerificationMethodResolver,
+    VerificationMethodSet,
+};
 
 use crate::{CryptographicSuite, ProofConfigurationRef, ProofRef, TypeRef};
 
@@ -171,7 +174,7 @@ where
 impl<S: StandardCryptographicSuite, C, V> CryptographicSuiteVerification<C, V> for S
 where
     V: ResolverProvider + ResourceProvider<InputVerificationOptions<S>>,
-    V::Resolver: VerificationMethodResolver<Method = S::VerificationMethod>,
+    V::Resolver: VerificationMethodResolver<Method = S::VerificationMethod> + ControllerProvider,
     S::Transformation: TypedTransformationAlgorithm<Self, C, V>,
     S::SignatureAlgorithm: VerificationAlgorithm<S>,
 {
@@ -190,6 +193,18 @@ where
         let method = verifier
             .resolver()
             .resolve_verification_method_with(None, Some(proof.verification_method), options)
+            .await?;
+
+        let controller = method.controller().ok_or_else(|| {
+            ProofValidationError::InvalidVerificationMethod("missing controller".to_owned())
+        })?;
+
+        // This is a second lookup, after the verification method resolution above.
+        // A resolver that does not cache can fetch the same document twice: for
+        // example, a `did:web` document costs two network round trips per proof.
+        verifier
+            .resolver()
+            .ensure_allows_verification_method(controller, method.id(), proof.proof_purpose)
             .await?;
 
         let proof_configuration = proof.configuration();
