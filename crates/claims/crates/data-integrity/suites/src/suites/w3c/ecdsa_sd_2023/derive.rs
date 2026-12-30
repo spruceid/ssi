@@ -184,12 +184,16 @@ where
     );
     let canonical_id_map = normalizer.into_substitution();
 
+    // A selected node that lost its identifier gets a fresh blank node label
+    // that does not appear in the base document's label map: such a selection
+    // cannot be disclosed.
     let mut verifier_label_map = HashMap::new();
     for (input_label, canonical_label) in canonical_id_map {
-        verifier_label_map.insert(
-            canonical_label,
-            canonical.label_map.get(&input_label).unwrap().clone(),
-        );
+        let label = canonical
+            .label_map
+            .get(&input_label)
+            .ok_or(DeriveError::DanglingJsonPointer)?;
+        verifier_label_map.insert(canonical_label, label.clone());
     }
 
     Ok(DisclosureData {
@@ -207,4 +211,90 @@ enum Group {
     Mandatory,
     Selective,
     Combined,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{borrow::Cow, hash::Hash};
+
+    use rdf_types::VocabularyMut;
+    use ssi_di_sd_primitives::HmacShaAnyKey;
+    use ssi_json_ld::{CompactJsonLd, Expandable, JsonLdError, JsonLdNodeObject, JsonLdObject};
+    use ssi_multicodec::MultiEncodedBuf;
+    use ssi_rdf::{Interpretation, LdEnvironment, LinkedDataResource, LinkedDataSubject};
+
+    use super::{create_disclosure_data, DeriveError, Signature};
+
+    /// JSON-LD document without node type.
+    struct Document(CompactJsonLd);
+
+    impl serde::Serialize for Document {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            self.0 .0.serialize(serializer)
+        }
+    }
+
+    impl JsonLdObject for Document {
+        fn json_ld_context(&self) -> Option<Cow<'_, ssi_json_ld::syntax::Context>> {
+            self.0.json_ld_context()
+        }
+    }
+
+    impl JsonLdNodeObject for Document {}
+
+    impl Expandable for Document {
+        type Error = JsonLdError;
+
+        type Expanded<I, V>
+            = ssi_json_ld::ExpandedDocument<V::Iri, V::BlankId>
+        where
+            I: Interpretation,
+            V: VocabularyMut,
+            V::Iri: LinkedDataResource<I, V> + LinkedDataSubject<I, V>,
+            V::BlankId: LinkedDataResource<I, V> + LinkedDataSubject<I, V>;
+
+        async fn expand_with<I, V>(
+            &self,
+            ld: &mut LdEnvironment<V, I>,
+            loader: &impl ssi_json_ld::Loader,
+        ) -> Result<Self::Expanded<I, V>, Self::Error>
+        where
+            I: Interpretation,
+            V: VocabularyMut,
+            V::Iri: Clone + Eq + Hash + LinkedDataResource<I, V> + LinkedDataSubject<I, V>,
+            V::BlankId: Clone + Eq + Hash + LinkedDataResource<I, V> + LinkedDataSubject<I, V>,
+        {
+            self.0.expand_with(ld, loader).await
+        }
+    }
+
+    #[async_std::test]
+    async fn rejects_selection_of_node_without_identifier() {
+        let document = Document(CompactJsonLd(json_syntax::json!({
+            "@context": { "@vocab": "https://example.org/#" },
+            "a": { "b": "x" }
+        })));
+
+        let public_key = p256::SecretKey::from_slice(&[1u8; 32])
+            .unwrap()
+            .public_key();
+        let base_signature = Signature::encode_base(
+            &[0u8; 64],
+            &MultiEncodedBuf::encode(&public_key),
+            HmacShaAnyKey::from_bytes(&[0u8; 32]).unwrap(),
+            &[[0u8; 64]; 2],
+            &[],
+        );
+
+        let loader = ssi_json_ld::ContextLoader::default();
+        let result = create_disclosure_data(
+            &loader,
+            &document,
+            &base_signature,
+            vec!["/a/b".parse().unwrap()],
+        )
+        .await;
+
+        assert!(matches!(result, Err(DeriveError::DanglingJsonPointer)));
+    }
 }

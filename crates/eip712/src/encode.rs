@@ -114,8 +114,9 @@ impl Value {
                 if len == 32 {
                     return Ok(int);
                 }
-                // Left-pad to 256 bits, with sign extension.
-                let negative = int[0] & 0x80 == 0x80;
+                // Left-pad to 256 bits, with sign extension. An empty value
+                // encodes as zero, like `uintN`.
+                let negative = int.first().is_some_and(|b| b & 0x80 == 0x80);
                 static PADDING_POS: [u8; 32] = [0; 32];
                 static PADDING_NEG: [u8; 32] = [0xff; 32];
                 let padding = if negative { PADDING_NEG } else { PADDING_POS };

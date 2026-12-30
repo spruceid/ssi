@@ -35,7 +35,7 @@ impl Input {
 
         self.message.insert(
             "proof".to_string(),
-            ssi_eip712::to_value(proof_configuration).unwrap(),
+            ssi_eip712::to_value(proof_configuration).map_err(|_| InvalidInput::InvalidMessage)?,
         );
 
         let message = ssi_eip712::Value::Struct(self.message);
@@ -79,5 +79,42 @@ impl Input {
 
     pub fn default_primary_type() -> ssi_eip712::StructName {
         "Document".into()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Input, InvalidInput};
+
+    fn input() -> Input {
+        Input {
+            types: None,
+            primary_type: None,
+            domain: None,
+            message: Default::default(),
+        }
+    }
+
+    #[derive(serde::Serialize)]
+    struct Configuration<T> {
+        x: T,
+    }
+
+    #[test]
+    fn rejects_proof_configuration_with_null() {
+        let result = input().try_into_typed_data(&Configuration { x: None::<String> });
+        assert!(matches!(result, Err(InvalidInput::InvalidMessage)));
+    }
+
+    #[test]
+    fn rejects_proof_configuration_with_float() {
+        let result = input().try_into_typed_data(&Configuration { x: 1.5f64 });
+        assert!(matches!(result, Err(InvalidInput::InvalidMessage)));
+    }
+
+    #[test]
+    fn accepts_proof_configuration_with_string() {
+        let result = input().try_into_typed_data(&Configuration { x: "y" });
+        assert!(result.is_ok());
     }
 }
