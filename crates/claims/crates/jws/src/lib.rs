@@ -728,6 +728,9 @@ pub fn verify_bytes_warnable(
         #[cfg(any(feature = "ring", feature = "ed25519"))]
         JWKParams::OKP(okp) => {
             use blake2::digest::{consts::U32, Digest};
+            if algorithm != Algorithm::EdDSA && algorithm != Algorithm::EdBlake2b {
+                return Err(Error::UnsupportedAlgorithm(algorithm.to_string()));
+            }
             if okp.curve != *"Ed25519" {
                 return Err(ssi_jwk::Error::CurveNotImplemented(okp.curve.to_string()).into());
             }
@@ -1303,6 +1306,32 @@ mod tests {
         let recovered_key = recover(Algorithm::ESKeccakKR, data, &sig).unwrap();
         verify_bytes(Algorithm::ESKeccakKR, data, &recovered_key, &sig).unwrap();
         verify_bytes(Algorithm::ESKeccakKR, data, &other_key, &sig).unwrap_err();
+    }
+
+    #[test]
+    #[cfg(feature = "ed25519")]
+    fn ed25519_rejects_other_algorithms() {
+        let key = JWK::generate_ed25519().unwrap();
+        let data = b"asdf";
+        for algorithm in [Algorithm::EdDSA, Algorithm::EdBlake2b] {
+            let sig = sign_bytes(algorithm, data, &key).unwrap();
+            verify_bytes(algorithm, data, &key, &sig).unwrap();
+        }
+
+        let sig = sign_bytes(Algorithm::EdDSA, data, &key).unwrap();
+        for algorithm in [
+            Algorithm::None,
+            Algorithm::HS256,
+            Algorithm::RS256,
+            Algorithm::ES256,
+            Algorithm::ES256K,
+        ] {
+            let result = verify_bytes(algorithm, data, &key, &sig);
+            assert!(
+                matches!(result, Err(Error::UnsupportedAlgorithm(_))),
+                "{algorithm}: {result:?}"
+            );
+        }
     }
 
     #[test]
