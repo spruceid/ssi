@@ -84,6 +84,11 @@ pub enum ListIterDecodeError {
 
 impl List {
     /// Get an array of indices in the revocation list for credentials that are revoked.
+    ///
+    /// Bits are read least significant bit first, the order
+    /// [`RevocationList2020::set_status`] writes. For a list written by
+    /// [`StatusList2021::set_status`], which is most significant bit first,
+    /// the returned indices do not match the indices that were set.
     pub fn iter_revoked_indexes(
         &'_ self,
     ) -> Result<bitvec::slice::IterOnes<'_, Lsb0, u8>, ListIterDecodeError> {
