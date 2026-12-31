@@ -36,6 +36,10 @@ dns,                            multiaddr,      0x35,           permanent,
 dns4,                           multiaddr,      0x36,           permanent,
 dns6,                           multiaddr,      0x37,           permanent,
 dnsaddr,                        multiaddr,      0x38,           permanent,
+pkix-pub,                       key,            0x40,           draft,      DER-encoded ASN.1 type SubjectPublicKeyInfo (SPKI) according to IETF RFC 5280 section 4.1.2.7; public key algorithm identified by the embedded AlgorithmIdentifier OID
+pkcs8-priv,                     key,            0x41,           draft,      DER-encoded ASN.1 type OneAsymmetricKey (PKCS #8) according to IETF RFC 5958 section 2; private key algorithm identified by the embedded AlgorithmIdentifier OID
+cose-key,                       key,            0x42,           draft,      CBOR-encoded COSE_Key (CBOR map) according to IETF RFC 9052 section 7; media type application/cose-key; kty/alg/crv parameters identify the key algorithm; may carry public/private/symmetric key material depending on which parameters are present
+cose-key-set,                   key,            0x43,           draft,      CBOR-encoded COSE_KeySet (CBOR array of COSE_Key) according to IETF RFC 9052 section 7; media type application/cose-key-set; each element processed independently
 protobuf,                       serialization,  0x50,           draft,      Protocol Buffers
 cbor,                           ipld,           0x51,           permanent,  CBOR
 raw,                            ipld,           0x55,           permanent,  raw binary
@@ -44,16 +48,18 @@ rlp,                            serialization,  0x60,           draft,      recu
 bencode,                        serialization,  0x63,           draft,      bencode
 dag-pb,                         ipld,           0x70,           permanent,  MerkleDAG protobuf
 dag-cbor,                       ipld,           0x71,           permanent,  MerkleDAG cbor
-libp2p-key,                     ipld,           0x72,           permanent,  Libp2p Public Key
+libp2p-key,                     ipld,           0x72,           permanent,  Libp2p public key
 git-raw,                        ipld,           0x78,           permanent,  Raw Git object
 torrent-info,                   ipld,           0x7b,           draft,      Torrent file info field (bencoded)
 torrent-file,                   ipld,           0x7c,           draft,      Torrent file (bencoded)
+blake3-hashseq,                 ipld,           0x80,           draft,      BLAKE3 hash sequence - per Iroh collections spec
 leofcoin-block,                 ipld,           0x81,           draft,      Leofcoin Block
 leofcoin-tx,                    ipld,           0x82,           draft,      Leofcoin Transaction
 leofcoin-pr,                    ipld,           0x83,           draft,      Leofcoin Peer Reputation
 sctp,                           multiaddr,      0x84,           draft,
 dag-jose,                       ipld,           0x85,           draft,      MerkleDAG JOSE
 dag-cose,                       ipld,           0x86,           draft,      MerkleDAG COSE
+lbry,                           namespace,      0x8c,           draft,      LBRY Address
 eth-block,                      ipld,           0x90,           permanent,  Ethereum Header (RLP)
 eth-block-list,                 ipld,           0x91,           permanent,  Ethereum Header List (RLP)
 eth-tx-trie,                    ipld,           0x92,           permanent,  Ethereum Transaction Trie (Eth-Trie)
@@ -75,8 +81,8 @@ bitcoin-tx,                     ipld,           0xb1,           permanent,  Bitc
 bitcoin-witness-commitment,     ipld,           0xb2,           permanent,  Bitcoin Witness Commitment
 zcash-block,                    ipld,           0xc0,           permanent,  Zcash Block
 zcash-tx,                       ipld,           0xc1,           permanent,  Zcash Tx
-caip-50,                        multiformat,    0xca,           draft,      CAIP-50 multi-chain account id
-streamid,                       namespace,      0xce,           draft,      Ceramic Stream Id
+caip-50,                        multiformat,    0xca,           draft,      CAIP-50 multi-chain account ID
+streamid,                       namespace,      0xce,           draft,      Ceramic Stream ID
 stellar-block,                  ipld,           0xd0,           draft,      Stellar Block
 stellar-tx,                     ipld,           0xd1,           draft,      Stellar Tx
 md4,                            multihash,      0xd4,           draft,
@@ -113,6 +119,7 @@ udt,                            multiaddr,      0x012d,         draft,
 utp,                            multiaddr,      0x012e,         draft,
 crc32,                          hash,           0x0132,         draft,      CRC-32 non-cryptographic hash algorithm (IEEE 802.3)
 crc64-ecma,                     hash,           0x0164,         draft,      CRC-64 non-cryptographic hash algorithm (ECMA-182 - Annex B)
+crc64-nvme,                     hash,           0x0165,         draft,      CRC-64 checksum based on the NVME polynomial as specified in the NVM Express® NVM Command Set Specification
 unix,                           multiaddr,      0x0190,         permanent,
 thread,                         multiaddr,      0x0196,         draft,      Textile Thread
 p2p,                            multiaddr,      0x01a5,         permanent,  libp2p
@@ -124,6 +131,8 @@ garlic32,                       multiaddr,      0x01bf,         draft,      I2P 
 tls,                            multiaddr,      0x01c0,         draft,
 sni,                            multiaddr,      0x01c1,         draft,      Server Name Indication RFC 6066 § 3
 noise,                          multiaddr,      0x01c6,         draft,
+wg,                             multiaddr,      0x01c7,         draft,      WireGuard tunnel endpoint - 32-byte Curve25519 public key
+shs,                            multiaddr,      0x01c8,         draft,      Secure Scuttlebutt - Secret Handshake Stream
 quic,                           multiaddr,      0x01cc,         permanent,
 quic-v1,                        multiaddr,      0x01cd,         permanent,
 webtransport,                   multiaddr,      0x01d1,         draft,
@@ -132,10 +141,13 @@ ws,                             multiaddr,      0x01dd,         permanent,
 wss,                            multiaddr,      0x01de,         permanent,
 p2p-websocket-star,             multiaddr,      0x01df,         permanent,
 http,                           multiaddr,      0x01e0,         draft,
+http-path,                      multiaddr,      0x01e1,         draft,      Percent-encoded path to an HTTP resource
 swhid-1-snp,                    ipld,           0x01f0,         draft,      SoftWare Heritage persistent IDentifier version 1 snapshot
 json,                           ipld,           0x0200,         permanent,  JSON (UTF-8-encoded)
 messagepack,                    serialization,  0x0201,         draft,      MessagePack
 car,                            serialization,  0x0202,         draft,      Content Addressable aRchive (CAR)
+dagr,                           serialization,  0x0203,         draft,      Dagr: schema-based binary serialization for data graphs
+x509-certificate,               serialization,  0x0210,         draft,      DER-encoded X.509 (PKIX) certificate per RFC 5280; single certificate only (no chain); raw DER bytes (not PEM)
 ipns-record,                    serialization,  0x0300,         permanent,  Signed IPNS Record
 libp2p-peer-record,             libp2p,         0x0301,         permanent,  libp2p peer record type
 libp2p-relay-rsvp,              libp2p,         0x0302,         permanent,  libp2p relay reservation voucher
@@ -145,24 +157,56 @@ car-multihash-index-sorted,     serialization,  0x0401,         draft,      CARv
 transport-bitswap,              transport,      0x0900,         draft,      Bitswap datatransfer
 transport-graphsync-filecoinv1, transport,      0x0910,         draft,      Filecoin graphsync datatransfer
 transport-ipfs-gateway-http,    transport,      0x0920,         draft,      HTTP IPFS Gateway trustless datatransfer
+transport-filecoin-piece-acl,   transport,      0x0922,         draft,      HTTP retrieval of an access-controlled Filecoin piece from a storage provider
+transport-filecoin-piece-http,  transport,      0x0930,         draft,      HTTP piece retrieval from Filecoin storage provider; https://github.com/filecoin-project/FIPs/blob/master/FRCs/frc-0066.md
 multidid,                       multiformat,    0x0d1d,         draft,      Compact encoding for Decentralized Identifers
+fr32-sha256-trunc254-padbintree,multihash,      0x1011,         draft,      A balanced binary tree hash used in Filecoin Piece Commitments as described in FRC-0069
 sha2-256-trunc254-padded,       multihash,      0x1012,         permanent,  SHA2-256 with the two most significant bits from the last byte zeroed (as via a mask with 0b00111111) - used for proving trees as in Filecoin
 sha2-224,                       multihash,      0x1013,         permanent,  aka SHA-224; as specified by FIPS 180-4.
 sha2-512-224,                   multihash,      0x1014,         permanent,  aka SHA-512/224; as specified by FIPS 180-4.
 sha2-512-256,                   multihash,      0x1015,         permanent,  aka SHA-512/256; as specified by FIPS 180-4.
 murmur3-x64-128,                hash,           0x1022,         draft,
+grid-cbor,                      ipld,           0x1027,         draft,      Grid message envelope: RFC-8949 deterministic CBOR; 'grid'-tagged; codec preserves arbitrary tags/keys while allowing traversal of tag-42 CID links; spec: https://github.com/promisegrid/promisegrid/blob/main/docs/grid-cbor-multicodec-spec.md
 ripemd-128,                     multihash,      0x1052,         draft,
 ripemd-160,                     multihash,      0x1053,         draft,
 ripemd-256,                     multihash,      0x1054,         draft,
 ripemd-320,                     multihash,      0x1055,         draft,
 x11,                            multihash,      0x1100,         draft,
-p256-pub,                       key,            0x1200,         draft,      P-256 public Key (compressed)
-p384-pub,                       key,            0x1201,         draft,      P-384 public Key (compressed)
-p521-pub,                       key,            0x1202,         draft,      P-521 public Key (compressed)
-ed448-pub,                      key,            0x1203,         draft,      Ed448 public Key
-x448-pub,                       key,            0x1204,         draft,      X448 public Key
+p256-pub,                       key,            0x1200,         draft,      P-256 public key (compressed)
+p384-pub,                       key,            0x1201,         draft,      P-384 public key (compressed)
+p521-pub,                       key,            0x1202,         draft,      P-521 public key (compressed)
+ed448-pub,                      key,            0x1203,         draft,      Ed448 public key
+x448-pub,                       key,            0x1204,         draft,      X448 public key
 rsa-pub,                        key,            0x1205,         draft,      RSA public key. DER-encoded ASN.1 type RSAPublicKey according to IETF RFC 8017 (PKCS #1)
 sm2-pub,                        key,            0x1206,         draft,      SM2 public key (compressed)
+vlad,                           vlad,           0x1207,         draft,      Verifiable Long-lived ADdress
+provenance-log,                 serialization,  0x1208,         draft,      Verifiable and permissioned append-only log
+provenance-log-entry,           serialization,  0x1209,         draft,      Verifiable and permissioned append-only log entry
+provenance-log-script,          serialization,  0x120a,         draft,      Verifiable and permissioned append-only log script
+mlkem-512-pub,                  key,            0x120b,         draft,      ML-KEM 512 public key; as specified by FIPS 203
+mlkem-768-pub,                  key,            0x120c,         draft,      ML-KEM 768 public key; as specified by FIPS 203
+mlkem-1024-pub,                 key,            0x120d,         draft,      ML-KEM 1024 public key; as specified by FIPS 203
+mlkem-768-x25519-pub,           key,            0x120e,         draft,      ML-KEM 768 with X25519 (X-Wing) public key
+mldsa-44-pub,                   key,            0x1210,         draft,      ML-DSA 44 public key; as specified by FIPS 204
+mldsa-65-pub,                   key,            0x1211,         draft,      ML-DSA 65 public key; as specified by FIPS 204
+mldsa-87-pub,                   key,            0x1212,         draft,      ML-DSA 87 public key; as specified by FIPS 204
+slhdsa-sha2-128s-pub,           key,            0x1220,         draft,      SLH-DSA-SHA2-128s public key; as specified by FIPS 205
+slhdsa-shake-128s-pub,          key,            0x1221,         draft,      SLH-DSA-SHAKE-128s public key; as specified by FIPS 205
+slhdsa-sha2-128f-pub,           key,            0x1222,         draft,      SLH-DSA-SHA2-128f public key; as specified by FIPS 205
+slhdsa-shake-128f-pub,          key,            0x1223,         draft,      SLH-DSA-SHAKE-128f public key; as specified by FIPS 205
+slhdsa-sha2-192s-pub,           key,            0x1224,         draft,      SLH-DSA-SHA2-192s public key; as specified by FIPS 205
+slhdsa-shake-192s-pub,          key,            0x1225,         draft,      SLH-DSA-SHAKE-192s public key; as specified by FIPS 205
+slhdsa-sha2-192f-pub,           key,            0x1226,         draft,      SLH-DSA-SHA2-192f public key; as specified by FIPS 205
+slhdsa-shake-192f-pub,          key,            0x1227,         draft,      SLH-DSA-SHAKE-192f public key; as specified by FIPS 205
+slhdsa-sha2-256s-pub,           key,            0x1228,         draft,      SLH-DSA-SHA2-256s public key; as specified by FIPS 205
+slhdsa-shake-256s-pub,          key,            0x1229,         draft,      SLH-DSA-SHAKE-256s public key; as specified by FIPS 205
+slhdsa-sha2-256f-pub,           key,            0x122a,         draft,      SLH-DSA-SHA2-256f public key; as specified by FIPS 205
+slhdsa-shake-256f-pub,          key,            0x122b,         draft,      SLH-DSA-SHAKE-256f public key; as specified by FIPS 205
+falcon-512-pub,                 key,            0x1230,         draft,      Falcon-512 public key (897 bytes); as specified by the Falcon round 3 submission v1.2 (not FN-DSA)
+falcon-1024-pub,                key,            0x1231,         draft,      Falcon-1024 public key (1793 bytes); as specified by the Falcon round 3 submission v1.2 (not FN-DSA)
+multisig,                       multiformat,    0x1239,         draft,      Digital signature multiformat
+multikey,                       multiformat,    0x123a,         draft,      Encryption key multiformat
+nonce,                          nonce,          0x123b,         draft,      Nonce random value
 ed25519-priv,                   key,            0x1300,         draft,      Ed25519 private key
 secp256k1-priv,                 key,            0x1301,         draft,      Secp256k1 private key
 x25519-priv,                    key,            0x1302,         draft,      Curve25519 private key
@@ -171,11 +215,69 @@ rsa-priv,                       key,            0x1305,         draft,      RSA 
 p256-priv,                      key,            0x1306,         draft,      P-256 private key
 p384-priv,                      key,            0x1307,         draft,      P-384 private key
 p521-priv,                      key,            0x1308,         draft,      P-521 private key
-kangarootwelve,                 multihash,      0x1d01,         draft,      KangarooTwelve is an extendable-output hash function based on Keccak-p
+bls12_381-g1-priv,              key,            0x1309,         draft,      BLS12-381 G1 private key
+bls12_381-g2-priv,              key,            0x130a,         draft,      BLS12-381 G2 private key
+bls12_381-g1g2-priv,            key,            0x130b,         draft,      BLS12-381 G1 and G2 private key
+bls12_381-g1-pub-share,         key,            0x130c,         draft,      BLS12-381 G1 public key share
+bls12_381-g2-pub-share,         key,            0x130d,         draft,      BLS12-381 G2 public key share
+bls12_381-g1-priv-share,        key,            0x130e,         draft,      BLS12-381 G1 private key share
+bls12_381-g2-priv-share,        key,            0x130f,         draft,      BLS12-381 G2 private key share
+sm2-priv,                       key,            0x1310,         draft,      SM2 private key
+ed448-priv,                     key,            0x1311,         draft,      Ed448 private key
+x448-priv,                      key,            0x1312,         draft,      X448 private key
+mlkem-512-priv,                 key,            0x1313,         draft,      ML-KEM 512 private key; as specified by FIPS 203
+mlkem-768-priv,                 key,            0x1314,         draft,      ML-KEM 768 private key; as specified by FIPS 203
+mlkem-1024-priv,                key,            0x1315,         draft,      ML-KEM 1024 private key; as specified by FIPS 203
+jwk_jcs-priv,                   key,            0x1316,         draft,      JSON object containing only the required members of a JWK (RFC 7518 and RFC 7517) representing the private key. Serialisation based on JCS (RFC 8785)
+mldsa-44-priv,                  key,            0x1317,         draft,      ML-DSA 44 private key; expanded key format (2560 bytes) as specified by FIPS 204
+mldsa-65-priv,                  key,            0x1318,         draft,      ML-DSA 65 private key; expanded key format (4032 bytes) as specified by FIPS 204
+mldsa-87-priv,                  key,            0x1319,         draft,      ML-DSA 87 private key; expanded key format (4896 bytes) as specified by FIPS 204
+mldsa-44-priv-seed,             key,            0x131a,         draft,      ML-DSA 44 private key seed; (32 bytes) as specified by FIPS 204
+mldsa-65-priv-seed,             key,            0x131b,         draft,      ML-DSA 65 private key seed; (32 bytes) as specified by FIPS 204
+mldsa-87-priv-seed,             key,            0x131c,         draft,      ML-DSA 87 private key seed; (32 bytes) as specified by FIPS 204
+slhdsa-sha2-128s-priv,          key,            0x131d,         draft,      SLH-DSA-SHA2-128s private key; as specified by FIPS 205
+slhdsa-shake-128s-priv,         key,            0x131e,         draft,      SLH-DSA-SHAKE-128s private key; as specified by FIPS 205
+slhdsa-sha2-128f-priv,          key,            0x131f,         draft,      SLH-DSA-SHA2-128f private key; as specified by FIPS 205
+slhdsa-shake-128f-priv,         key,            0x1320,         draft,      SLH-DSA-SHAKE-128f private key; as specified by FIPS 205
+slhdsa-sha2-192s-priv,          key,            0x1321,         draft,      SLH-DSA-SHA2-192s private key; as specified by FIPS 205
+slhdsa-shake-192s-priv,         key,            0x1322,         draft,      SLH-DSA-SHAKE-192s private key; as specified by FIPS 205
+slhdsa-sha2-192f-priv,          key,            0x1323,         draft,      SLH-DSA-SHA2-192f private key; as specified by FIPS 205
+slhdsa-shake-192f-priv,         key,            0x1324,         draft,      SLH-DSA-SHAKE-192f private key; as specified by FIPS 205
+slhdsa-sha2-256s-priv,          key,            0x1325,         draft,      SLH-DSA-SHA2-256s private key; as specified by FIPS 205
+slhdsa-shake-256s-priv,         key,            0x1326,         draft,      SLH-DSA-SHAKE-256s private key; as specified by FIPS 205
+slhdsa-sha2-256f-priv,          key,            0x1327,         draft,      SLH-DSA-SHA2-256f private key; as specified by FIPS 205
+slhdsa-shake-256f-priv,         key,            0x1328,         draft,      SLH-DSA-SHAKE-256f private key; as specified by FIPS 205
+mlkem-768-x25519-priv,          key,            0x1329,         draft,      ML-KEM 768 with X25519 (X-Wing) private key
+mlkem-768-x25519-priv-seed,     key,            0x132a,         draft,      ML-KEM 768 with X25519 (X-Wing) private key seed
+mlkem-512-priv-seed,            key,            0x132b,         draft,      ML-KEM 512 private key seed; as specified by FIPS 203
+mlkem-768-priv-seed,            key,            0x132c,         draft,      ML-KEM 768 private key seed; as specified by FIPS 203
+mlkem-1024-priv-seed,           key,            0x132d,         draft,      ML-KEM 1024 private key seed; as specified by FIPS 203
+bip340-pub,                     key,            0x1340,         draft,      BIP340 public key
+bip340-priv,                    key,            0x1341,         draft,      BIP340 private key
+lamport-sha3-512-pub,           key,            0x1a14,         draft,      Lamport public key based on SHA3-512
+lamport-sha3-384-pub,           key,            0x1a15,         draft,      Lamport public key based on SHA3-384
+lamport-sha3-256-pub,           key,            0x1a16,         draft,      Lamport public key based on SHA3-256
+lamport-sha3-512-priv,          key,            0x1a24,         draft,      Lamport private key based on SHA3-512
+lamport-sha3-384-priv,          key,            0x1a25,         draft,      Lamport private key based on SHA3-384
+lamport-sha3-256-priv,          key,            0x1a26,         draft,      Lamport private key based on SHA3-256
+lamport-sha3-512-priv-share,    key,            0x1a34,         draft,      Lamport private key share based on SHA3-512 and split with Shamir gf256
+lamport-sha3-384-priv-share,    key,            0x1a35,         draft,      Lamport private key share based on SHA3-384 and split with Shamir gf256
+lamport-sha3-256-priv-share,    key,            0x1a36,         draft,      Lamport private key share based on SHA3-256 and split with Shamir gf256
+lamport-sha3-512-sig,           multisig,       0x1a44,         draft,      Lamport signature based on SHA3-512
+lamport-sha3-384-sig,           multisig,       0x1a45,         draft,      Lamport signature based on SHA3-384
+lamport-sha3-256-sig,           multisig,       0x1a46,         draft,      Lamport signature based on SHA3-256
+lamport-sha3-512-sig-share,     multisig,       0x1a54,         draft,      Lamport signature share based on SHA3-512 and split with Shamir gf256
+lamport-sha3-384-sig-share,     multisig,       0x1a55,         draft,      Lamport signature share based on SHA3-384 and split with Shamir gf256
+lamport-sha3-256-sig-share,     multisig,       0x1a56,         draft,      Lamport signature share based on SHA3-256 and split with Shamir gf256
+kt-128,                         multihash,      0x1d01,         draft,      KangarooTwelve KT128 extendable-output hash function (XOF) as defined in RFC 9861
+kt-256,                         multihash,      0x1d02,         draft,      KangarooTwelve KT256 extendable-output hash function (XOF) as defined in RFC 9861
 aes-gcm-256,                    encryption,     0x2000,         draft,      AES Galois/Counter Mode with 256-bit key and 12-byte IV
+ech,                            multiaddr,      0x2679,         draft,      ECHConfigList as defined in RFC 9849 (0x2679 == 9849). See the multiaddr repo for more details.
 silverpine,                     multiaddr,      0x3f42,         draft,      Experimental QUIC over yggdrasil and ironwood routing protocol
 sm3-256,                        multihash,      0x534d,         draft,
 sha256a,                        hash,           0x7012,         draft,      The sum of multiple sha2-256 hashes; as specified by Ceramic CIP-124.
+chacha20-poly1305,              multikey,       0xa000,         draft,      ChaCha20_Poly1305 encryption scheme
+mlkem-768-x25519-aes-gcm-256,   encryption,     0xa001,         draft,      ML-KEM 768 with X25519 (X-Wing KEM) and AES Galois/Counter Mode with 256-bit key.
 blake2b-8,                      multihash,      0xb201,         draft,      Blake2b consists of 64 output lengths that give different hashes
 blake2b-16,                     multihash,      0xb202,         draft,
 blake2b-24,                     multihash,      0xb203,         draft,
@@ -502,21 +604,30 @@ xxh3-64,                        hash,           0xb3e3,         draft,      Extr
 xxh3-128,                       hash,           0xb3e4,         draft,      Extremely fast non-cryptographic hash algorithm
 poseidon-bls12_381-a2-fc1,      multihash,      0xb401,         permanent,  Poseidon using BLS12-381 and arity of 2 with Filecoin parameters
 poseidon-bls12_381-a2-fc1-sc,   multihash,      0xb402,         draft,      Poseidon using BLS12-381 and arity of 2 with Filecoin parameters - high-security variant
-urdca-2015-canon,               ipld,           0xb403,         draft,      The result of canonicalizing an input according to URDCA-2015 and then expressing its hash value as a multihash value.
+rdfc-1,                         ipld,           0xb403,         draft,      The result of canonicalizing an input according to RDFC-1.0 and then expressing its hash value as a multihash value.
 ssz,                            serialization,  0xb501,         draft,      SimpleSerialize (SSZ) serialization
 ssz-sha2-256-bmt,               multihash,      0xb502,         draft,      SSZ Merkle tree root using SHA2-256 as the hashing function and SSZ serialization for the block binary
+sha2-256-chunked,               multihash,      0xb510,         draft,      Hash of concatenated SHA2-256 digests of 8*2^n MiB source chunks; n = ceil(log2(source_size/(10^4 * 8MiB)))
 json-jcs,                       ipld,           0xb601,         draft,      The result of canonicalizing an input according to JCS - JSON Canonicalisation Scheme (RFC 8785)
+bittorrent-pieces-root,         multihash,      0xb702,         draft,      BitTorrent v2 pieces root hash.
 iscc,                           softhash,       0xcc01,         draft,      ISCC (International Standard Content Code) - similarity preserving hash
 zeroxcert-imprint-256,          zeroxcert,      0xce11,         draft,      0xcert Asset Imprint (root hash)
 nonstandard-sig,                varsig,         0xd000,         deprecated, Namespace for all not yet standard signature algorithms
-es256k,                         varsig,         0xd0e7,         draft,      ES256K Siganture Algorithm (secp256k1)
-bls-12381-g1-sig,               varsig,         0xd0ea,         draft,      G1 signature for BLS-12381-G2
-bls-12381-g2-sig,               varsig,         0xd0eb,         draft,      G2 signature for BLS-12381-G1
+bcrypt-pbkdf,                   multihash,      0xd00d,         draft,      Bcrypt-PBKDF key derivation function
+es256k,                         varsig,         0xd0e7,         draft,      ES256K Signature Algorithm (secp256k1)
+bls12_381-g1-sig,               varsig,         0xd0ea,         draft,      G1 signature for BLS12-381
+bls12_381-g2-sig,               varsig,         0xd0eb,         draft,      G2 signature for BLS12-381
 eddsa,                          varsig,         0xd0ed,         draft,      Edwards-Curve Digital Signature Algorithm
 eip-191,                        varsig,         0xd191,         draft,      EIP-191 Ethereum Signed Data Standard
 jwk_jcs-pub,                    key,            0xeb51,         draft,      JSON object containing only the required members of a JWK (RFC 7518 and RFC 7517) representing the public key. Serialisation based on JCS (RFC 8785)
+ed2k,                           multihash,      0xed20,         draft,      eDonkey2000 hash.
 fil-commitment-unsealed,        filecoin,       0xf101,         permanent,  Filecoin piece or sector data commitment merkle node/root (CommP & CommD)
 fil-commitment-sealed,          filecoin,       0xf102,         permanent,  Filecoin sector data commitment merkle node/root - sealed and replicated (CommR)
+shelter-contract-manifest,      shelter,        0x511e00,       draft,      Shelter protocol contract manifest
+shelter-contract-text,          shelter,        0x511e01,       draft,      Shelter protocol contract text
+shelter-contract-data,          shelter,        0x511e02,       draft,      Shelter protocol contract data (contract chain)
+shelter-file-manifest,          shelter,        0x511e03,       draft,      Shelter protocol file manifest
+shelter-file-chunk,             shelter,        0x511e04,       draft,      Shelter protocol file chunk
 plaintextv2,                    multiaddr,      0x706c61,       draft,
 holochain-adr-v0,               holochain,      0x807124,       draft,      Holochain v0 address    + 8 R-S (63 x Base-32)
 holochain-adr-v1,               holochain,      0x817124,       draft,      Holochain v1 address    + 8 R-S (63 x Base-32)
@@ -528,8 +639,33 @@ skynet-ns,                      namespace,      0xb19910,       draft,      Skyn
 arweave-ns,                     namespace,      0xb29910,       draft,      Arweave Namespace
 subspace-ns,                    namespace,      0xb39910,       draft,      Subspace Network Namespace
 kumandra-ns,                    namespace,      0xb49910,       draft,      Kumandra Network Namespace
+massa,                          namespace,      0xb59910,       draft,      Massa blockchain ecosystem
+massa-mainnet,                  namespace,      0xb59911,       draft,      Massa mainnet network
+massa-buildnet,                 namespace,      0xb59912,       draft,      Massa buildnet network
+massa-deweb,                    namespace,      0xb59913,       draft,      Massa DeWeb decentralized web
+massa-gossip,                   namespace,      0xb59914,       draft,      Massa Gossip decentralized messaging
+massa-mns,                      namespace,      0xb59915,       draft,      Massa Name Service target
+massa-sc,                       namespace,      0xb59916,       draft,      Massa smart-contract address target
+massa-gossip-id,                namespace,      0xb59917,       draft,      Massa Gossip ID target
+adnl,                           namespace,      0xb69910,       draft,      TON ADNL address: 32-byte SHA-256(0x4813b4c6_LE || Ed25519-pubkey)
+ton-storage,                    namespace,      0xb79910,       draft,      TON Storage BagID: 32-byte representation hash of a TorrentInfo cell
+walrus-sites,                   namespace,      0xb89910,       draft,      Walrus Site: 32-byte Sui Mainnet object ID of the site
+btmh,                           namespace,      0xb99910,       draft,      BitTorrent v2 info-hash (BEP 52) encoded as a multihash
 es256,                          varsig,         0xd01200,       draft,      ES256 Signature Algorithm
-es284,                          varsig,         0xd01201,       draft,      ES384 Signature Algorithm
+es384,                          varsig,         0xd01201,       draft,      ES384 Signature Algorithm
 es512,                          varsig,         0xd01202,       draft,      ES512 Signature Algorithm
 rs256,                          varsig,         0xd01205,       draft,      RS256 Signature Algorithm
+bip340,                         varsig,         0xd01206,       draft,      BIP340 Signature Algorithm
+es256k-msig,                    multisig,       0xd01300,       draft,      ES256K (secp256k1) Signature as Multisig
+bls12_381-g1-msig,              multisig,       0xd01301,       draft,      G1 signature for BLS-12381-G2 as Multisig
+bls12_381-g2-msig,              multisig,       0xd01302,       draft,      G2 signature for BLS-12381-G1 as Multisig
+eddsa-msig,                     multisig,       0xd01303,       draft,      Edwards-Curve Digital Signature as Multisig
+bls12_381-g1-share-msig,        multisig,       0xd01304,       draft,      G1 threshold signature share for BLS-12381-G2 as Multisig
+bls12_381-g2-share-msig,        multisig,       0xd01305,       draft,      G2 threshold signature share for BLS-12381-G1 as Multisig
+lamport-msig,                   multisig,       0xd01306,       draft,      Lamport signature as Multisig
+lamport-share-msig,             multisig,       0xd01307,       draft,      Lamport threshold signature share as Multisig
+es256-msig,                     multisig,       0xd01308,       draft,      ECDSA P-256 Signature as Multisig
+es384-msig,                     multisig,       0xd01309,       draft,      ECDSA P-384 Signature as Multisig
+es521-msig,                     multisig,       0xd0130a,       draft,      ECDSA P-521 Signature as Multisig
+rs256-msig,                     multisig,       0xd0130b,       draft,      RS256 Signature as Multisig
 scion,                          multiaddr,      0xd02000,       draft,      SCION Internet architecture
