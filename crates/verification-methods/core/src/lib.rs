@@ -177,14 +177,10 @@ impl<M: VerificationMethod> VerificationMethodResolver for HashMap<IriBuf, M> {
         method: Option<ReferenceOrOwnedRef<'_, Self::Method>>,
         _options: ResolutionOptions,
     ) -> Result<Cow<'_, Self::Method>, VerificationMethodResolutionError> {
-        match method {
-            Some(ReferenceOrOwnedRef::Owned(method)) => Ok(Cow::Owned(method.clone())),
-            Some(ReferenceOrOwnedRef::Reference(iri)) => match self.get(iri) {
-                Some(method) => Ok(Cow::Borrowed(method)),
-                None => Err(VerificationMethodResolutionError::UnknownKey),
-            },
-            None => Err(VerificationMethodResolutionError::MissingVerificationMethod),
-        }
+        let method = method.ok_or(VerificationMethodResolutionError::MissingVerificationMethod)?;
+        self.get(method.id())
+            .map(Cow::Borrowed)
+            .ok_or(VerificationMethodResolutionError::UnknownKey)
     }
 }
 

@@ -51,3 +51,30 @@ where
         )
     }
 }
+
+impl<R: ssi_verification_methods::ControllerProvider, M>
+    ssi_verification_methods::ControllerProvider for AnyResolver<R, M>
+{
+    type Controller<'a>
+        = R::Controller<'a>
+    where
+        Self: 'a;
+
+    async fn get_controller<'a>(
+        &'a self,
+        id: &'a iref::Iri,
+    ) -> Result<Option<Self::Controller<'a>>, ssi_verification_methods::ControllerError> {
+        self.0.get_controller(id).await
+    }
+
+    async fn ensure_allows_verification_method<'a>(
+        &'a self,
+        controller_id: &'a iref::Iri,
+        method_id: &'a iref::Iri,
+        proof_purpose: ssi_verification_methods::ProofPurpose,
+    ) -> Result<(), ssi_claims_core::ProofValidationError> {
+        self.0
+            .ensure_allows_verification_method(controller_id, method_id, proof_purpose)
+            .await
+    }
+}

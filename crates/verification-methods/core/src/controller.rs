@@ -89,6 +89,29 @@ pub trait ControllerProvider {
     }
 }
 
+impl<T: ControllerProvider> ControllerProvider for &T {
+    type Controller<'a>
+        = T::Controller<'a>
+    where
+        Self: 'a;
+
+    async fn get_controller<'a>(
+        &'a self,
+        id: &'a Iri,
+    ) -> Result<Option<Self::Controller<'a>>, ControllerError> {
+        T::get_controller(*self, id).await
+    }
+
+    async fn ensure_allows_verification_method<'a>(
+        &'a self,
+        controller_id: &'a Iri,
+        method_id: &'a Iri,
+        proof_purpose: ProofPurpose,
+    ) -> Result<(), ProofValidationError> {
+        T::ensure_allows_verification_method(*self, controller_id, method_id, proof_purpose).await
+    }
+}
+
 /// Error that can be returned by a controller provider.
 pub enum ControllerError {
     /// Controller was not found.

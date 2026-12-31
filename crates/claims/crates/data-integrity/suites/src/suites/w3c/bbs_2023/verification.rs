@@ -118,15 +118,56 @@ fn create_verify_data3<'a>(
 
 #[cfg(test)]
 mod tests {
+    use iref::Iri;
     use ssi_claims_core::VerificationParameters;
     use ssi_data_integrity_core::DataIntegrity;
-    use ssi_verification_methods::Multikey;
+    use ssi_verification_methods::{
+        Controller, ControllerError, ControllerProvider, Multikey, ProofPurpose, ProofPurposes,
+        ReferenceOrOwnedRef, ResolutionOptions, VerificationMethodResolutionError,
+        VerificationMethodResolver,
+    };
     use static_iref::uri;
-    use std::collections::HashMap;
+    use std::borrow::Cow;
 
     use crate::Bbs2023;
 
     use super::super::tests::*;
+
+    struct SingleAssertionMethod(Multikey);
+
+    impl Controller for SingleAssertionMethod {
+        fn allows_verification_method(&self, id: &Iri, purposes: ProofPurposes) -> bool {
+            id == self.0.id.as_iri()
+                && ProofPurposes::from(ProofPurpose::Assertion).contains_all(purposes)
+        }
+    }
+
+    impl ControllerProvider for SingleAssertionMethod {
+        type Controller<'a> = &'a Self;
+
+        async fn get_controller<'a>(
+            &'a self,
+            id: &'a Iri,
+        ) -> Result<Option<&'a Self>, ControllerError> {
+            Ok((id == self.0.controller.as_iri()).then_some(self))
+        }
+    }
+
+    impl VerificationMethodResolver for SingleAssertionMethod {
+        type Method = Multikey;
+
+        async fn resolve_verification_method_with(
+            &self,
+            _issuer: Option<&Iri>,
+            method: Option<ReferenceOrOwnedRef<'_, Multikey>>,
+            _options: ResolutionOptions,
+        ) -> Result<Cow<'_, Multikey>, VerificationMethodResolutionError> {
+            match method {
+                Some(method) if method.id() == self.0.id.as_iri() => Ok(Cow::Borrowed(&self.0)),
+                _ => Err(VerificationMethodResolutionError::UnknownKey),
+            }
+        }
+    }
 
     #[async_std::test]
     async fn verify() {
@@ -135,14 +176,12 @@ mod tests {
 
         let verification_method = Multikey::from_public_key(
             VERIFICATION_METHOD_IRI.to_owned(),
-            uri!("did:method:controller").to_owned(),
+            uri!("did:key:zUC7DerdEmfZ8f4pFajXgGwJoMkV1ofMTmEG5UoNvnWiPiLuGKNeqgRpLH2TV4Xe5mJ2cXV76gRN7LFQwapF1VFu6x2yrr5ci1mXqC1WNUrnHnLgvfZfMH7h6xP6qsf9EKRQrPQ").to_owned(),
             &*PUBLIC_KEY,
         );
 
-        let mut methods = HashMap::new();
-        methods.insert(VERIFICATION_METHOD_IRI.to_owned(), verification_method);
-
-        let params = VerificationParameters::from_resolver(methods);
+        let params =
+            VerificationParameters::from_resolver(SingleAssertionMethod(verification_method));
         assert!(document.verify(params).await.unwrap().is_ok())
     }
 }

@@ -92,6 +92,12 @@ impl DIDMethodResolver for DIDKey {
             .push(ValueOrReference::Reference(vm_didurl.clone().into()));
         doc.verification_relationships
             .assertion_method
+            .push(ValueOrReference::Reference(vm_didurl.clone().into()));
+        doc.verification_relationships
+            .capability_invocation
+            .push(ValueOrReference::Reference(vm_didurl.clone().into()));
+        doc.verification_relationships
+            .capability_delegation
             .push(ValueOrReference::Reference(vm_didurl.into()));
 
         let mut json_ld_context = Vec::new();
@@ -391,6 +397,27 @@ mod tests {
         let vm = output.content.into_verification_method().unwrap();
         eprintln!("vm = {}", serde_json::to_string_pretty(&vm).unwrap());
         vm.properties.get("publicKeyMultibase").unwrap();
+    }
+
+    #[async_std::test]
+    async fn document_lists_key_under_all_signing_relationships() {
+        let did = did!("did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK");
+        let method = DIDURL::new(b"did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK#z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK").unwrap();
+        let document = DIDKey.resolve(did).await.unwrap().document;
+
+        for purpose in [
+            ProofPurpose::Authentication,
+            ProofPurpose::Assertion,
+            ProofPurpose::CapabilityInvocation,
+            ProofPurpose::CapabilityDelegation,
+        ] {
+            assert!(
+                document
+                    .verification_relationships
+                    .contains(did, method, purpose.into()),
+                "{purpose:?}"
+            );
+        }
     }
 
     #[async_std::test]

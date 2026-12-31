@@ -22,7 +22,9 @@ use ssi_vc::{
     MEDIA_TYPE_VC,
 };
 use ssi_vc_jose_cose::{SdJwtVc, MEDIA_TYPE_VC_JWT, MEDIA_TYPE_VC_SD_JWT};
-use ssi_verification_methods::{ssi_core::OneOrMany, AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{
+    ssi_core::OneOrMany, AnyMethod, ControllerProvider, VerificationMethodResolver,
+};
 
 use crate::{
     bitstring_status_list::FromBytesError, FromBytes, FromBytesOptions, StatusMapEntrySet,
@@ -119,7 +121,7 @@ impl<E> ValidateJwsHeader<E> for BitstringStatusListEntrySetCredential {
 impl<V> FromBytes<V> for BitstringStatusListEntrySetCredential
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = FromBytesError;
 

@@ -5,7 +5,9 @@ use iref::IriBuf;
 use serde::Deserialize;
 use ssi_claims_core::VerificationParameters;
 use ssi_data_integrity::AnyDataIntegrity;
-use ssi_verification_methods::AnyMethod;
+use ssi_verification_methods::{AnyMethod, ProofPurpose};
+
+use super::TestResolver;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -17,7 +19,12 @@ pub struct VerificationTest {
 
 impl VerificationTest {
     pub async fn run(self) {
-        let params = VerificationParameters::from_resolver(self.verification_methods);
+        let resolver = TestResolver::new(
+            self.verification_methods
+                .into_values()
+                .map(|method| (method, ProofPurpose::Assertion)),
+        );
+        let params = VerificationParameters::from_resolver(resolver);
         let result = self.input.verify(params).await.unwrap();
 
         if let Err(e) = result {

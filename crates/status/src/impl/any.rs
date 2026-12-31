@@ -2,7 +2,7 @@ use iref::Uri;
 use ssi_claims_core::{DateTimeProvider, Eip712TypesLoaderProvider, ResolverProvider};
 use ssi_json_ld::JsonLdLoaderProvider;
 use ssi_jwk::JWKResolver;
-use ssi_verification_methods::{AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{AnyMethod, ControllerProvider, VerificationMethodResolver};
 
 use crate::{
     bitstring_status_list::{
@@ -44,7 +44,7 @@ pub enum FromBytesError {
 impl<V> FromBytes<V> for AnyStatusMap
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = FromBytesError;
 
@@ -187,7 +187,7 @@ pub enum AnyEntrySet {
 impl<V> FromBytes<V> for AnyEntrySet
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = EntrySetFromBytesError;
 

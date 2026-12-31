@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use ssi_claims_core::VerificationParameters;
 use ssi_data_integrity::AnyDataIntegrity;
 use ssi_json_ld::REVOCATION_LIST_2020_V1_CONTEXT;
-use ssi_verification_methods::{AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{AnyMethod, ControllerProvider, VerificationMethodResolver};
 use static_iref::iri;
 use std::collections::BTreeMap;
 
@@ -111,7 +111,7 @@ impl CredentialStatus for RevocationList2020Status {
     async fn check(
         &self,
         credential: &AnyDataIntegrity<SpecializedJsonCredential>,
-        resolver: &impl VerificationMethodResolver<Method = AnyMethod>,
+        resolver: &(impl VerificationMethodResolver<Method = AnyMethod> + ControllerProvider),
     ) -> Result<StatusCheck, StatusCheckError> {
         use bitvec::prelude::*;
 

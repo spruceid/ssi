@@ -24,7 +24,7 @@ use ssi_vc::{
     MEDIA_TYPE_VC,
 };
 use ssi_vc_jose_cose::{SdJwtVc, MEDIA_TYPE_VC_JWT, MEDIA_TYPE_VC_SD_JWT};
-use ssi_verification_methods::{AnyMethod, VerificationMethodResolver};
+use ssi_verification_methods::{AnyMethod, ControllerProvider, VerificationMethodResolver};
 
 use crate::{EncodedStatusMap, FromBytes, FromBytesOptions};
 
@@ -219,7 +219,7 @@ pub enum FromBytesError {
 impl<V> FromBytes<V> for BitstringStatusListCredential
 where
     V: ResolverProvider + DateTimeProvider + JsonLdLoaderProvider + Eip712TypesLoaderProvider,
-    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod>,
+    V::Resolver: JWKResolver + VerificationMethodResolver<Method = AnyMethod> + ControllerProvider,
 {
     type Error = FromBytesError;
 
